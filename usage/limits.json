@@ -3,5 +3,10 @@
   "day": {
    "requests": 5000
   }
+ },
+ "claude": {
+  "5h": {
+   "tokens": 1331867
+  }
  }
 }
