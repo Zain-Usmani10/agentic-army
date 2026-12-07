@@ -26,7 +26,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -618,6 +618,56 @@ def cmd_passthrough(cfg: dict, tool: str, rest: list[str]) -> int:
     return subprocess.run([shutil.which(program), *(rest or (["."] if tool == "antigravity" else []))]).returncode
 
 
+LIMITS_FILE = USAGE_DIR / "limits.json"           # shared by all devices (synced with usage/)
+WINDOWS = {"5h": 5, "day": 24, "week": 24 * 7, "month": 24 * 30}   # rolling windows, in hours
+
+
+def claude_tokens_since(hours: float) -> int:
+    """Claude tokens (in+out, all devices) in the last `hours`, from dashboard/build.py's summaries."""
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H")
+    total = 0
+    for f in USAGE_DIR.glob("*/claude-sessions.json"):
+        for s in json.loads(f.read_text(encoding="utf-8")):
+            total += sum(v[1] + v[2] for hour, v in s.get("hours", {}).items() if hour >= since)
+    return total
+
+
+def cmd_limit(cfg: dict, rest: list[str]) -> int:
+    """Set a usage budget so the dashboard can show '% used'. Two forms:
+         ai limit claude 5h 42%      calibrate: Claude's /usage says 42% of the 5h limit is used now
+         ai limit <model> day 1000   a plain budget, in requests per window (free models)"""
+    global _logged_something
+    if len(rest) != 3 or rest[1] not in WINDOWS:
+        limits = json.loads(LIMITS_FILE.read_text(encoding="utf-8")) if LIMITS_FILE.exists() else {}
+        print("Usage:  ai limit claude 5h|week <percent>%    (read the % from /usage inside Claude Code)")
+        print("        ai limit <model> 5h|day|week|month <requests>")
+        print("Current budgets:", json.dumps(limits, indent=1) if limits else "none")
+        return 1
+    who, window, value = rest
+    limits = json.loads(LIMITS_FILE.read_text(encoding="utf-8")) if LIMITS_FILE.exists() else {}
+    if who == "claude":
+        if not value.endswith("%"):
+            raise SystemExit("For Claude give the percent shown by /usage in Claude Code, e.g. 42%")
+        subprocess.run([sys.executable, str(HOME / "dashboard" / "build.py"), "--no-open"], check=False)
+        used, percent = claude_tokens_since(WINDOWS[window]), float(value.rstrip("%"))
+        if used <= 0 or percent <= 0:
+            raise SystemExit(f"Need some Claude usage in the last {window} and a percent above 0.")
+        budget = {"tokens": round(used * 100 / percent)}
+        print(f"Claude used {fmt(used)} tokens in the last {window} = {percent:g}%  ->  "
+              f"budget ~ {fmt(budget['tokens'])} tokens per {window}")
+    else:
+        ref = ("opencode" if who in ("free", "opencode")          # all OpenCode free models together
+               else model_ref(cfg, who) if who in cfg.get("models", {}) else who)
+        budget = {"requests": int(value)}
+        who = ref
+        print(f"{who}: budget {value} requests per {window}")
+    limits.setdefault(who, {})[window] = budget
+    LIMITS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    LIMITS_FILE.write_text(json.dumps(limits, indent=1), encoding="utf-8")
+    _logged_something = True                         # push it so other devices get it
+    return 0
+
+
 HELP = """ai - one command for your agent army
 
   ai                       interactive agent here, default model (AI_DEFAULT_MODEL)
@@ -629,6 +679,7 @@ HELP = """ai - one command for your agent army
   ai claude | ai ag        open Claude Code (tier 1) / Antigravity (tier 2) here
   ai usage | ai dash       usage table in the terminal / full agent dashboard in the browser
                            ai dash --live = keeps refreshing (shows running tasks)
+  ai limit claude 5h 42%   tell the dashboard your real limit (% from /usage in Claude)
   ai models | ai check     list nicknames / test every model
   ai setup | ai sync       first-time checks / manual git pull+push
 """
@@ -654,7 +705,7 @@ def dispatch(cfg: dict, args: list[str]) -> int:
             return cmd_do(cfg, rest[:-1], rest[-1], auto, readonly)
         return cmd_ask(cfg, rest[:-1], rest[-1])
     simple = {"usage": cmd_usage, "dash": lambda: cmd_dash(rest), "models": lambda: cmd_models(cfg),
-              "check": lambda: cmd_check(cfg), "setup": lambda: cmd_setup(cfg),
+              "check": lambda: cmd_check(cfg), "limit": lambda: cmd_limit(cfg, rest), "setup": lambda: cmd_setup(cfg),
               "sync": lambda: (git_pull(), git_push_now(), print("Synced."))[-1] or 0}
     if command in simple:
         return simple[command]()

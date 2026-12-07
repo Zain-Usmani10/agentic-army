@@ -23,6 +23,7 @@
   body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink); }
   button { font:inherit; color:inherit; cursor:pointer; }
   .wrap { max-width:1240px; margin:0 auto; padding:18px 22px 60px; }
+  .stickyhead { position:sticky; top:0; z-index:30; background:var(--bg); padding-top:8px; }
   header.top { display:flex; gap:16px; align-items:flex-end; justify-content:space-between; flex-wrap:wrap; }
   h1 { font-size:21px; margin:0; letter-spacing:-.2px; }
   .sub, .note, .k { color:var(--mute); font-size:12px; }
@@ -38,7 +39,7 @@
   nav.tabs { display:flex; gap:4px; margin:18px 0 16px; border-bottom:1px solid var(--line); }
   nav.tabs button { border:0; background:transparent; padding:9px 14px; font-size:14px; color:var(--mute); border-bottom:2px solid transparent; margin-bottom:-1px; }
   nav.tabs button.active { color:var(--ink); border-bottom-color:var(--claude); font-weight:600; }
-  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(155px,1fr)); gap:11px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(105px,1fr)); gap:10px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:13px; }
   .card.click { cursor:pointer; }
   .card.click:hover { border-color:var(--mute); }
@@ -46,23 +47,24 @@
   .card .l { color:var(--mute); font-size:12px; }
   .card .l + .v { margin-top:2px; }
   .card.claude .v { color:var(--claude); } .card.free .v { color:var(--free); }
-  h2 { font-size:15px; margin:26px 0 10px; }
+  h2 { font-size:15px; font-weight:600; margin:26px 0 10px; }
   .panel { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
   .grid2 { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:14px; }
   @media (max-width:820px) { .grid2 { grid-template-columns:1fr; } }
   table { width:100%; border-collapse:collapse; }
   th, td { padding:8px 9px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
   tr:last-child td { border-bottom:0; }
+  tbody tr:hover { background:var(--pill); }
   th { font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--mute); font-weight:600; }
   td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
   th.sort { cursor:pointer; user-select:none; }
   th.sort:hover { color:var(--ink); }
   .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; vertical-align:middle; }
   .badge { display:inline-block; padding:1px 8px; border-radius:999px; font-size:11px; border:1px solid var(--line); background:var(--pill); color:var(--mute); white-space:nowrap; }
-  .badge.done { color:var(--free); border-color:color-mix(in srgb, var(--free) 35%, transparent); background:color-mix(in srgb, var(--free) 10%, transparent); }
-  .badge.failed { color:var(--failed); border-color:color-mix(in srgb, var(--failed) 35%, transparent); background:color-mix(in srgb, var(--failed) 10%, transparent); }
-  .badge.running { color:var(--running); border-color:color-mix(in srgb, var(--running) 35%, transparent); background:color-mix(in srgb, var(--running) 10%, transparent); }
-  .badge.unfinished { color:var(--unfinished); border-color:color-mix(in srgb, var(--unfinished) 35%, transparent); background:color-mix(in srgb, var(--unfinished) 10%, transparent); }
+  .badge.done { color:#fff; background:var(--free); border-color:transparent; }
+  .badge.failed { color:#fff; background:var(--failed); border-color:transparent; }
+  .badge.running { color:#fff; background:var(--running); border-color:transparent; }
+  .badge.unfinished { color:#1d1d1f; background:var(--unfinished); border-color:transparent; }
   .status-dot { display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:5px; }
   .st-running { color:var(--running); } .st-done { color:var(--free); } .st-failed { color:var(--failed); } .st-unfinished { color:var(--unfinished); }
   .bg-running { background:var(--running); } .bg-done { background:var(--free); } .bg-failed { background:var(--failed); } .bg-unfinished { background:var(--unfinished); }
@@ -150,16 +152,33 @@
   .tlkid { margin-left:28px; border-left:2px solid var(--line); }
   .tlprefix { color:var(--mute); font-size:11px; }
   .toolchip { display:inline-block; padding:1px 8px; border-radius:999px; font-size:11px; color:#fff; white-space:nowrap; }
+  .tabsub { color:var(--mute); font-size:12px; margin:0 0 14px; }
+  #view > .panel, #view > .grid2 { margin-top:16px; }
+  .limits .limrow { display:grid; grid-template-columns:minmax(140px,190px) minmax(0,1fr); gap:8px 14px; padding:10px 0; border-bottom:1px solid var(--line); }
+  .limits .limrow:last-child { border-bottom:0; }
+  .limits .limsub { padding-left:18px; }
+  .limits .limname { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .limits .meters { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+  .limits .meter { min-width:0; }
+  .limits .meter-label, .limits .meter-val, .limits .meter-note { color:var(--mute); font-size:11px; font-variant-numeric:tabular-nums; }
+  .limits .meter-bar { height:6px; background:var(--pill); border-radius:3px; overflow:hidden; margin:4px 0 2px; }
+  .limits .meter-bar i { display:block; height:100%; border-radius:3px; }
+  .limits .meter-pct { font-size:18px; font-weight:650; font-variant-numeric:tabular-nums; line-height:1.2; }
+  .limits .meter-idle { color:var(--mute); font-size:13px; margin:12px 0 3px; font-variant-numeric:tabular-nums; }
+  .limits .limnote { grid-column:1 / -1; color:var(--mute); font-size:12px; }
   @media (max-width:700px) {
     .tstat { gap:8px; }
     .tlmeta { display:none; }
     .mrow { grid-template-columns:minmax(90px,1.4fr) repeat(2,minmax(0,.8fr)); }
     .mrow .n:nth-child(n+4), .mrow.head span:nth-child(n+4) { display:none; }
+    .limits .limrow { grid-template-columns:1fr; }
+    .limits .meters { grid-template-columns:repeat(2,minmax(0,1fr)); }
   }
 </style>
 </head>
 <body>
 <div class="wrap">
+  <div class="stickyhead">
   <header class="top">
     <div>
       <h1>agentic-army</h1>
@@ -185,6 +204,7 @@
     <button data-tab="tasks">Tasks</button>
     <button data-tab="sessions">Sessions</button>
   </nav>
+  </div>
 
   <div id="view"></div>
 </div>
@@ -221,6 +241,13 @@ const dayKey = ms => { const d = new Date(ms); return d.getFullYear() + "-" + St
 const dayLabel = ms => new Date(ms).toLocaleDateString([], { month:"short", day:"numeric" });
 
 const STATUS_LABEL = { running:"Running", unfinished:"Unfinished", done:"Done", failed:"Failed" };
+const TAB_SUBS = {
+  overview:"How much you used and what is happening now.",
+  timeline:"Everything that happened, newest first. Click a row for details.",
+  agents:"Each tool and the models inside it.",
+  tasks:"Every delegated job. Filter, sort, click for full details.",
+  sessions:"Your Claude Code sessions."
+};
 
 const TOOLS = {
   claude:      { name: "Claude Code",  color: "#c96442", note: "paid - Tier 1" },
@@ -321,6 +348,56 @@ function claudeHours(s) {
 }
 const sessionsInRange = () => (DATA.claude || []).filter(s => claudeHours(s).requests > 0 || inRange(Date.parse(s.start)));
 
+/* ------------------------------------------------------------------ limits */
+const WINDOWS = [
+  { key:"5h",    label:"5 h",    span:5 * 3600e3 },
+  { key:"day",   label:"24 h",   span:DAY },
+  { key:"week",  label:"7 days", span:7 * DAY },
+  { key:"month", label:"30 days", span:30 * DAY }
+];
+const fmtReq = n => Math.round(num(n)).toLocaleString("en-US");
+function windowUsage(key, span) {
+  const from = Date.now() - span;
+  const inWin = ms => isFinite(ms) && ms >= from;
+  if (key === "claude") {
+    let tok = 0;
+    for (const s of (DATA.claude || []))
+      for (const [hour, v] of Object.entries(s.hours || {})) {
+        const ms = Date.parse(hour + ":00:00Z");
+        if (inWin(ms)) tok += num(v[1]) + num(v[2]);
+      }
+    return tok;
+  }
+  const isModel = key.includes("/");
+  const recs = (DATA.usage || []).filter(r => inWin(Date.parse(r.t)) &&
+    (isModel ? r.model === key : toolOf(r) === key));
+  return sum(recs, r => r.requests);
+}
+function budgetFor(key, win) {
+  const b = (DATA.limits || {})[key]?.[win.key];
+  if (!b) return null;
+  if (key === "claude") return b.tokens ?? null;
+  return b.requests ?? b.tokens ?? null;
+}
+function meterHTML(key, color, unit, win) {
+  const used = windowUsage(key, win.span);
+  const budget = budgetFor(key, win);
+  const shownUsed = unit === "tokens" ? fmt(used) : fmtReq(used);
+  if (budget == null) return `<div class="meter">
+      <div class="meter-label">${esc(win.label)}</div>
+      <div class="meter-idle">${esc(shownUsed)} ${esc(unit)}</div>
+      <div class="meter-note">no limit set</div></div>`;
+  const p = budget > 0 ? Math.round(100 * used / budget) : 0;
+  const fill = budget > 0 ? Math.max(0, Math.min(100, 100 * used / budget)) : 0;
+  const c = p > 90 ? "#c0392b" : p >= 70 ? "#b7791f" : color;
+  const shownBudget = unit === "tokens" ? fmt(budget) : fmtReq(budget);
+  return `<div class="meter">
+      <div class="meter-label">${esc(win.label)}</div>
+      <div class="meter-bar"><i style="width:${fill}%;background:${c}"></i></div>
+      <div class="meter-pct" style="color:${c}">${esc(p + "%")}</div>
+      <div class="meter-val">${esc(shownUsed)} / ${esc(shownBudget)} ${esc(unit)}</div></div>`;
+}
+
 /* ------------------------------------------------------------------ render */
 function render() {
   saveState();
@@ -329,11 +406,12 @@ function render() {
   const dp = document.getElementById("dayPick");
   if (dp) dp.value = state.range === "day" && state.day ? state.day : "";
   const view = document.getElementById("view");
-  if (state.tab === "overview") view.innerHTML = renderOverview();
-  else if (state.tab === "timeline") view.innerHTML = renderTimeline();
-  else if (state.tab === "agents") view.innerHTML = renderAgents();
-  else if (state.tab === "tasks") view.innerHTML = renderTasks();
-  else view.innerHTML = renderSessions();
+  const sub = `<div class="tabsub">${esc(TAB_SUBS[state.tab] || "")}</div>`;
+  if (state.tab === "overview") view.innerHTML = sub + renderOverview();
+  else if (state.tab === "timeline") view.innerHTML = sub + renderTimeline();
+  else if (state.tab === "agents") view.innerHTML = sub + renderAgents();
+  else if (state.tab === "tasks") view.innerHTML = sub + renderTasks();
+  else view.innerHTML = sub + renderSessions();
   renderDrawer();
 }
 function overviewStats() {
@@ -409,6 +487,36 @@ function dailyChart() {
     <span class="note">Click a bar to select that day.</span></div>`;
 }
 
+function limitsPanel() {
+  const limits = DATA.limits || {};
+  const hasBudget = k => Object.keys(limits[k] || {}).length > 0;
+  const toolForModel = m => {
+    const r = (DATA.usage || []).find(x => x.model === m);
+    return r ? toolOf(r) : "opencode";
+  };
+  const row = (name, key, color, unit, note, indent) => `<div class="limrow${indent ? " limsub" : ""}${key === "antigravity" ? " greyed" : ""}">
+      <div class="limname"${key === "antigravity" ? "" : ` style="color:${color}"`}>${esc(name)}</div>
+      <div class="meters">${key === "antigravity" ? "" : WINDOWS.map(w => meterHTML(key, color, unit, w)).join("")}</div>
+      ${note ? `<div class="limnote">${esc(note)}</div>` : ""}</div>`;
+  const modelKeys = Object.keys(limits).filter(k => k.includes("/") && toolForModel(k) !== "claude");
+  const rows = [];
+  for (const key of TOOL_ORDER) {
+    const tool = TOOLS[key];
+    const unit = key === "claude" ? "tokens" : "requests";
+    let note = "";
+    if (key === "claude" && !hasBudget("claude"))
+      note = "Set your real limit: open /usage in Claude Code, then run  ai limit claude 5h 42%  (use the % it shows)";
+    else if (key === "opencode" && !hasBudget("opencode"))
+      note = "Optional: ai limit free day 5000";
+    else if (key === "antigravity")
+      note = "Not tracked yet";
+    rows.push(row(tool.name, key, tool.color, unit, note, false));
+    for (const m of modelKeys.filter(k => toolForModel(k) === key))
+      rows.push(row(m, m, tool.color, "requests", "", true));
+  }
+  return `<section class="panel limits"><h2 style="margin-top:0">Usage limits</h2><div class="note">Rolling windows ending now, all devices. Percent = used / the limit you set with <code>ai limit</code>.</div>${rows.join("")}</section>`;
+}
+
 function renderOverview() {
   const { sessions, tasks, counts } = overviewStats();
   const toolCards = TOOL_ORDER.map(key => {
@@ -463,12 +571,13 @@ function renderOverview() {
   }).join("")}</div>` : `<div class="empty">No activity in this range.</div>`;
 
   return `
+    ${limitsPanel()}
     <div class="cards">${kpis.join("")}</div>
     <div class="grid2">
       <section class="panel" style="margin-top:16px"><h2 style="margin-top:0">Tokens per day</h2>${dailyChart()}</section>
       <section class="panel" style="margin-top:16px"><h2 style="margin-top:0">Running now</h2>${runningList}</section>
     </div>
-    <section class="panel" style="margin-top:14px"><h2 style="margin-top:0">Recent activity</h2>${recentHTML}</section>`;
+    <section class="panel" style="margin-top:16px"><h2 style="margin-top:0">Recent activity</h2>${recentHTML}</section>`;
 }
 const maxOf = arr => arr.reduce((m, x) => x > m ? x : m, 0);
 

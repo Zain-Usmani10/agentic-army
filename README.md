@@ -71,6 +71,7 @@ For browser tasks, install the **Playwright MCP Bridge** extension in Chrome onc
 | `ai ask [model] "question"` | Quick answer with no file/browser access (cheapest) |
 | `ai claude` / `ai ag` | Open Claude Code / Antigravity here |
 | `ai usage` / `ai dash` | Usage table in the terminal / full dashboard: which agent did what, tokens per task, Claude sessions and what they delegated |
+| `ai limit claude 5h 42%` | Tell the dashboard your real limit: type `/usage` in Claude Code, copy the % shown. Free models: `ai limit free day 5000` (requests) |
 | `ai models` / `ai check` | List nicknames and status / test every model |
 | `ai setup` / `ai sync` | First-time checks / manual git pull + push |
 

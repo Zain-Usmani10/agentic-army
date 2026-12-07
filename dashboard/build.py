@@ -93,7 +93,8 @@ def build(open_browser: bool = True) -> Path:
         d = json.loads(f.read_text(encoding="utf-8"))
         details[d["task"]] = d
     data = {"generated": datetime.now().astimezone().isoformat(timespec="seconds"),
-            "device": ai.device(), "usage": ai.read_usage(), "claude": claude, "details": details}
+            "device": ai.device(), "usage": ai.read_usage(), "claude": claude, "details": details,
+            "limits": json.loads(ai.LIMITS_FILE.read_text(encoding="utf-8")) if ai.LIMITS_FILE.exists() else {}}
 
     # 3. Put the data into the page template and open it.
     template = (Path(__file__).parent / "template.html").read_text(encoding="utf-8")
