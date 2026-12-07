@@ -535,6 +535,10 @@ def cmd_setup(cfg: dict) -> int:
         if p.get("key_env"):
             print(f"Key {p['key_env']:<32}{'set' if os.environ.get(p['key_env']) else 'MISSING'}")
     print(f"npx (browser):   {'found' if shutil.which('npx') else 'MISSING - install Node.js'}")
+    commands_dir = Path.home() / ".claude" / "commands"       # Claude Code's global slash commands
+    commands_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy(HOME / "delegate.md", commands_dir / "delegate.md")
+    print(f"Claude Code:     /delegate installed ({commands_dir / 'delegate.md'})")
     print("\nBrowser, one time: install the 'Playwright MCP Bridge' extension in Chrome.\n"
           "The first browser task asks you to pick/allow a tab; after that it just works.")
     return 0
