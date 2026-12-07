@@ -41,7 +41,9 @@ you type `ai ...`
 | `models.yaml` | Model nicknames, providers and fallback chains: the only file you normally edit |
 | `.env.example` | Template for API keys; copy to `.env` (gitignored) on each device |
 | `pyproject.toml` | Installs `ai.py` as the global `ai` command |
-| `delegate.md` | `/delegate` command for Claude Code: hands simple tasks to `ai do` |
+| `delegate.md` | `/delegate [model] <task>` for Claude Code: hands work to `ai do` (Claude may also do this on its own) |
+| `dashboard/build.py` | Collects usage, Claude Code's session logs and task details into one page |
+| `dashboard/template.html` | The dashboard page itself (HTML/CSS/JS, no libraries) |
 | `reports/`, `research_notes/` | Research behind the model rankings (free LLM APIs, Dec 2026) |
 
 ## Setup (once per device)
@@ -68,7 +70,7 @@ For browser tasks, install the **Playwright MCP Bridge** extension in Chrome onc
 | `ai do [models] "task"` | One-shot, fire-and-forget, with automatic fallback (`--yes` auto-approves) |
 | `ai ask [model] "question"` | Quick answer with no file/browser access (cheapest) |
 | `ai claude` / `ai ag` | Open Claude Code / Antigravity here |
-| `ai usage` / `ai dash` | Usage across all devices: terminal table / browser page |
+| `ai usage` / `ai dash` | Usage table in the terminal / full dashboard: which agent did what, tokens per task, Claude sessions and what they delegated |
 | `ai models` / `ai check` | List nicknames and status / test every model |
 | `ai setup` / `ai sync` | First-time checks / manual git pull + push |
 

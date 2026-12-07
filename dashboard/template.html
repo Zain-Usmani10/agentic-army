@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<!--
+  dashboard/template.html - the dashboard page. build.py replaces the DATA placeholder below
+  with real data and saves the result as .state/dashboard.html. Plain HTML + CSS + JS, no libraries.
+  Sections: summary cards (today) / Agents table (usage windows) / Activity (who did what).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agentic-army dashboard</title>
+<style>
+  :root { --bg:#f7f7f5; --card:#fff; --ink:#1d1d1f; --mute:#6e6e73; --line:#e5e5e7;
+          --claude:#c96442; --free:#2f7d5b; --warn:#b7791f; --bad:#c0392b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#141414; --card:#1e1e1e; --ink:#ececec; --mute:#9a9a9f; --line:#2e2e30; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:1200px; margin:0 auto; padding:24px; }
+  h1 { font-size:20px; margin:0; }
+  h2 { font-size:15px; margin:28px 0 10px; }
+  .sub, .note { color:var(--mute); font-size:12px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-top:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .card .v { font-size:22px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .card .l { color:var(--mute); font-size:12px; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); }
+  th, td { padding:8px 10px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; }
+  th { font-size:12px; color:var(--mute); font-weight:500; }
+  td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; }
+  .badge { display:inline-block; padding:1px 7px; border-radius:999px; font-size:11px; border:1px solid var(--line); }
+  .ok { color:var(--free); } .limit { color:var(--warn); } .error, .failed { color:var(--bad); }
+  .row { background:var(--card); border:1px solid var(--line); border-radius:10px; margin-bottom:8px; }
+  .row > .head { display:flex; gap:12px; align-items:baseline; padding:10px 14px; cursor:pointer; flex-wrap:wrap; }
+  .row > .head .t { color:var(--mute); font-size:12px; min-width:110px; }
+  .row > .head .title { flex:1; min-width:200px; }
+  .row > .body { display:none; padding:4px 14px 12px; border-top:1px solid var(--line); }
+  .row.open > .body { display:block; }
+  .row .row { margin:10px 0 0 0; }
+  pre { white-space:pre-wrap; background:var(--bg); border:1px solid var(--line); border-radius:6px;
+        padding:8px; max-height:260px; overflow:auto; font-size:12px; margin:4px 0 8px; }
+  .controls { display:flex; gap:14px; align-items:center; margin-bottom:10px; flex-wrap:wrap; }
+  input[type=search] { flex:1; min-width:220px; padding:7px 10px; border:1px solid var(--line);
+                       border-radius:8px; background:var(--card); color:var(--ink); }
+  .k { color:var(--mute); font-size:12px; margin-right:4px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>agentic-army</h1>
+  <div class="sub" id="meta"></div>
+  <div class="cards" id="cards"></div>
+
+  <h2>Agents</h2>
+  <table id="agents"></table>
+  <div class="note">Each cell: requests · tokens. Claude tokens exclude cache reads (shown per session below).
+    Claude Pro's real 5-hour/weekly limits: type /usage inside Claude Code.</div>
+
+  <h2>Activity</h2>
+  <div class="controls">
+    <input type="search" id="q" placeholder="Filter by model, project, instruction, status...">
+    <label><input type="checkbox" id="group" checked> Group delegated tasks under their Claude session</label>
+  </div>
+  <div id="activity"></div>
+</main>
+
+<script>
+const DATA = /*DATA*/null;
+
+// ---------- helpers ----------
+const H = 3600e3, NOW = Date.now();
+const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+const WINDOWS = { "5h": NOW - 5 * H, "today": midnight.getTime(), "7d": NOW - 7 * 24 * H, "30d": NOW - 30 * 24 * H };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n || 0);
+const when = ms => new Date(ms).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const dur = s => s >= 3600 ? (s / 3600).toFixed(1) + "h" : s >= 60 ? Math.round(s / 60) + "m" : Math.round(s || 0) + "s";
+const short = m => (m || "?").split("/").slice(1).join("/") || m;
+const mark = st => st === "ok" ? "✓" : st === "limit" ? "limit" : "✗";
+
+// ---------- 1. turn usage lines into tasks (one task = all attempts with the same task id) ----------
+const tasks = {};
+for (const r of DATA.usage) {
+  const id = r.task || `untracked-${r.t}-${r.model}`;
+  const t = tasks[id] ??= { id, kind: "task", mode: r.mode, by: r.by || "you", parent: r.parent || "",
+                            device: r.device, ms: Date.parse(r.t), attempts: [], in: 0, out: 0, requests: 0, secs: 0 };
+  t.attempts.push(r);
+  t.in += r.in || 0; t.out += r.out || 0; t.requests += r.requests || 1; t.secs += r.secs || 0;
+  t.ms = Math.min(t.ms, Date.parse(r.t));
+}
+for (const t of Object.values(tasks)) {
+  t.attempts.sort((a, b) => (a.attempt || 0) - (b.attempt || 0));
+  const winner = t.attempts.find(a => a.status === "ok");
+  t.status = winner ? "ok" : t.attempts.at(-1).status;
+  t.model = (winner || t.attempts.at(-1)).model;
+  t.d = DATA.details[t.id];                       // full text, only on the device that ran it
+}
+
+// ---------- 2. usage per agent in each time window ----------
+const agents = {};
+function add(name, kind, ms, req, tokens, limited) {
+  const a = agents[name] ??= { name, kind, w: {}, limits: 0 };
+  for (const [k, since] of Object.entries(WINDOWS))
+    if (ms >= since) { const w = a.w[k] ??= [0, 0]; w[0] += req; w[1] += tokens; }
+  if (limited && ms >= WINDOWS.today) a.limits++;
+}
+for (const r of DATA.usage)
+  add(r.model, "free", Date.parse(r.t), r.requests || 1, (r.in || 0) + (r.out || 0), r.status === "limit");
+for (const s of DATA.claude)
+  for (const [hour, [req, tin, tout]] of Object.entries(s.hours))
+    add("Claude Code", "claude", Date.parse(hour + ":30:00Z"), req, tin + tout, false);
+
+// ---------- 3. render: header + summary cards ----------
+const devices = [...new Set([...DATA.usage.map(r => r.device), ...DATA.claude.map(s => s.device)])];
+document.getElementById("meta").textContent =
+  `Built ${when(Date.parse(DATA.generated))} on "${DATA.device}" · devices: ${devices.join(", ") || "none yet"}`;
+
+const today = k => Object.values(agents).filter(a => a.kind === k).reduce((s, a) => {
+  const w = a.w.today || [0, 0]; return [s[0] + w[0], s[1] + w[1]]; }, [0, 0]);
+const [cReq, cTok] = today("claude"), [fReq, fTok] = today("free");
+const tasksToday = Object.values(tasks).filter(t => t.ms >= WINDOWS.today);
+const share = cTok + fTok ? Math.round(100 * fTok / (cTok + fTok)) : 0;
+const cards = [
+  ["Claude today", `${fmt(cTok)}`, `${cReq} requests`],
+  ["Free models today", `${fmt(fTok)}`, `${fReq} requests`],
+  ["Work on free models", `${share}%`, "of today's tokens"],
+  ["Tasks today", `${tasksToday.length}`, `${tasksToday.filter(t => t.by === "claude").length} delegated by Claude`],
+  ["Limits hit today", `${Object.values(agents).reduce((s, a) => s + a.limits, 0)}`, "auto-fallbacks"],
+];
+document.getElementById("cards").innerHTML = cards.map(([l, v, sub]) =>
+  `<div class="card"><div class="l">${l}</div><div class="v">${v}</div><div class="l">${sub}</div></div>`).join("");
+
+// ---------- 4. render: agents table ----------
+const cell = w => w ? `${w[0]} · ${fmt(w[1])}` : "–";
+const agentRows = Object.values(agents).sort((a, b) => ((b.w["30d"] || [0, 0])[1]) - ((a.w["30d"] || [0, 0])[1]));
+document.getElementById("agents").innerHTML =
+  `<tr><th>Agent / model</th><th class="n">5 hours</th><th class="n">Today</th><th class="n">7 days</th>
+   <th class="n">30 days</th><th class="n">Limits today</th></tr>` +
+  agentRows.map(a => `<tr><td><span class="dot" style="background:var(--${a.kind})"></span>${esc(a.name)}</td>
+    ${["5h", "today", "7d", "30d"].map(k => `<td class="n">${cell(a.w[k])}</td>`).join("")}
+    <td class="n">${a.limits || ""}</td></tr>`).join("") +
+  (agentRows.length ? "" : `<tr><td colspan="6" class="note">No activity yet.</td></tr>`);
+
+// ---------- 5. render: activity feed ----------
+function taskRow(t) {
+  const d = t.d, who = t.by === "claude" ? "Claude →" : "You →";
+  const title = d?.instruction ? esc(d.instruction.slice(0, 110)) + (d.instruction.length > 110 ? "…" : "")
+                               : `<span class="note">${t.mode} on ${esc(short(t.model))}</span>`;
+  const chain = t.attempts.map(a => `<span class="badge ${a.status}">${esc(short(a.model))} ${mark(a.status)}</span>`).join(" → ");
+  const attempts = t.attempts.map((a, i) => {
+    const full = d?.attempts?.[i] || {};
+    return `<div style="margin-top:10px"><b>Attempt ${a.attempt || i + 1}</b> · ${esc(a.model)} ·
+      <span class="${a.status}">${a.status}</span> · ${fmt(a.in)} in / ${fmt(a.out)} out · ${a.requests || 1} requests · ${dur(a.secs)}
+      ${full.tools?.length ? `<div><span class="k">tools</span>${esc(full.tools.join(", "))}</div>` : ""}
+      ${full.output ? `<div class="k">output</div><pre>${esc(full.output)}</pre>` : ""}
+      ${full.error ? `<div class="k">error</div><pre>${esc(full.error)}</pre>` : ""}</div>`;
+  }).join("");
+  return `<div class="row" data-text="${esc([t.mode, t.by, t.status, t.model, d?.instruction, ...t.attempts.map(a => a.model)].join(" ").toLowerCase())}">
+    <div class="head"><span class="t">${when(t.ms)}</span><span>${who} <b>${t.mode}</b>${t.mode === "do" && d?.readonly ? " (read-only)" : ""}</span>
+      <span class="title">${title}</span><span class="chain">${chain}</span>
+      <span class="n">${fmt(t.in + t.out)} tok · ${dur(t.secs)}</span><span class="${t.status}">${t.status}</span></div>
+    <div class="body">
+      ${d ? `<div class="k">instruction</div><pre>${esc(d.instruction)}</pre><div><span class="k">folder</span>${esc(d.folder)}</div>`
+          : `<div class="note">Full text is stored on device "${esc(t.device)}" (not synced: the repo is public).</div>`}
+      ${t.parent ? `<div><span class="k">delegated by Claude session</span>${esc(t.parent)}</div>` : ""}
+      ${attempts}
+    </div></div>`;
+}
+
+function sessionRow(s) {
+  const kids = s.children.sort((a, b) => a.ms - b.ms);
+  const kidTok = kids.reduce((n, t) => n + t.in + t.out, 0);
+  const mins = (Date.parse(s.end) - Date.parse(s.start)) / 1000;
+  return `<div class="row" data-text="${esc(["claude", s.project, ...Object.keys(s.models)].join(" ").toLowerCase())}">
+    <div class="head"><span class="t">${when(Date.parse(s.start))}</span>
+      <span><span class="dot" style="background:var(--claude)"></span><b>Claude session</b></span>
+      <span class="title">${esc(s.project)} <span class="note">· ${esc(Object.keys(s.models).join(", "))}</span></span>
+      <span>${kids.length ? `<span class="badge ok">${kids.length} delegated · ${fmt(kidTok)} free tok</span>` : ""}</span>
+      <span class="n">${fmt(s.in + s.out)} tok · ${dur(mins)}</span></div>
+    <div class="body">
+      <div><span class="k">requests</span>${s.requests} (${s.subagent_requests} by Claude's subagents)
+        <span class="k" style="margin-left:12px">tokens</span>${fmt(s.in)} in · ${fmt(s.out)} out · ${fmt(s.cache_read)} cache reads
+        <span class="k" style="margin-left:12px">device</span>${esc(s.device)}
+        <span class="k" style="margin-left:12px">session</span>${esc(s.session)}</div>
+      ${kids.map(taskRow).join("") || `<div class="note" style="margin-top:8px">No tasks delegated in this session.</div>`}
+    </div></div>`;
+}
+
+function renderActivity() {
+  const grouped = document.getElementById("group").checked;
+  const sessions = DATA.claude.map(s => ({ ...s, kind: "claude", ms: Date.parse(s.start), children: [] }));
+  const byId = Object.fromEntries(sessions.map(s => [s.session, s]));
+  const items = [...sessions];
+  for (const t of Object.values(tasks)) {
+    const parent = grouped && t.parent && byId[t.parent];
+    parent ? parent.children.push(t) : items.push(t);
+  }
+  items.sort((a, b) => b.ms - a.ms);
+  const box = document.getElementById("activity");
+  box.innerHTML = items.map(x => x.kind === "claude" ? sessionRow(x) : taskRow(x)).join("") ||
+                  `<div class="note">No activity yet. Run something with ai and rebuild (ai dash).</div>`;
+  filter();
+}
+
+function filter() {
+  const q = document.getElementById("q").value.toLowerCase().trim();
+  for (const row of document.querySelectorAll("#activity > .row"))
+    row.style.display = !q || row.innerText.toLowerCase().includes(q) || row.dataset.text.includes(q) ? "" : "none";
+}
+
+document.getElementById("activity").addEventListener("click", e => {
+  const head = e.target.closest(".head");
+  if (head) head.parentElement.classList.toggle("open");
+});
+document.getElementById("q").addEventListener("input", filter);
+document.getElementById("group").addEventListener("change", renderActivity);
+renderActivity();
+</script>
+</body>
+</html>

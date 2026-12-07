@@ -16,7 +16,6 @@ Sections:
 """
 from __future__ import annotations
 
-import html
 import json
 import os
 import re
@@ -27,7 +26,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-import webbrowser
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -143,17 +141,38 @@ _logged_something = False
 
 
 def log_usage(mode: str, model: str, tokens_in: int = 0, tokens_out: int = 0,
-              requests: int = 1, status: str = "ok") -> None:
-    """Append one line to usage/<device>/<YYYY-MM>.jsonl. No prompt text, ever."""
+              requests: int = 1, status: str = "ok", **extra) -> None:
+    """Append one line to usage/<device>/<YYYY-MM>.jsonl. Numbers only - no prompt text, ever.
+    `extra` holds task info: task id, attempt number, seconds, who asked (by/parent)."""
     global _logged_something
     record = {"t": datetime.now().astimezone().isoformat(timespec="seconds"), "device": device(),
               "mode": mode, "model": model, "requests": requests,
-              "in": tokens_in, "out": tokens_out, "status": status}
+              "in": tokens_in, "out": tokens_out, "status": status, **extra}
     file = USAGE_DIR / device() / f"{datetime.now():%Y-%m}.jsonl"
     file.parent.mkdir(parents=True, exist_ok=True)
     with file.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
     _logged_something = True
+
+
+def caller() -> dict:
+    """Who asked for this work. Claude Code marks every command it runs with CLAUDECODE=1
+    and its session id, so delegated tasks link back to the exact Claude session."""
+    if os.environ.get("CLAUDECODE"):
+        return {"by": "claude", "parent": os.environ.get("CLAUDE_CODE_SESSION_ID", "")}
+    return {"by": "you", "parent": ""}
+
+
+def new_task_id() -> str:
+    return f"{datetime.now():%Y%m%d-%H%M%S}-{os.urandom(2).hex()}"
+
+
+def save_task_details(task_id: str, details: dict) -> None:
+    """Full task record WITH text (instruction, output, tools). Stays on this device:
+    .state/ is gitignored because the repo is public. The dashboard shows it locally."""
+    folder = STATE / "tasks"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{task_id}.json").write_text(json.dumps(details, indent=1), encoding="utf-8")
 
 
 def read_usage() -> list[dict]:
@@ -301,11 +320,11 @@ def cmd_chat(cfg: dict, target: str, prompt: str | None = None) -> int:
         pass
     # Counting tokens takes a few seconds (OpenCode export), so do it + the push in the
     # background from this folder (OpenCode lists sessions per folder).
-    run_in_background("_after_chat", str(started_ms), cwd=os.getcwd())
+    run_in_background("_after_chat", str(started_ms), new_task_id(), cwd=os.getcwd())
     return 0
 
 
-def log_session_usage(started_ms: float) -> None:
+def log_session_usage(started_ms: float, task_id: str) -> None:
     """After an interactive session, read token counts back from OpenCode's own records."""
     try:
         listing = subprocess.run([exe("opencode"), "session", "list"], capture_output=True,
@@ -330,66 +349,85 @@ def log_session_usage(started_ms: float) -> None:
             t[0] += 1
             t[1] += tokens.get("input", 0) + tokens.get("cache", {}).get("read", 0)
             t[2] += tokens.get("output", 0) + tokens.get("reasoning", 0)
+    seconds = int(time.time() - started_ms / 1000)
     for ref, (reqs, tin, tout) in totals.items():
-        log_usage("chat", ref, tin, tout, reqs)
+        log_usage("chat", ref, tin, tout, reqs, task=task_id, secs=seconds, **caller())
 
 
-def run_opencode_once(ref: str, task: str, auto: bool) -> tuple[str, int, int, int, str]:
-    """One-shot OpenCode run. Streams progress; returns (status, in, out, requests, error)."""
-    args = [exe("opencode"), "run", "-m", ref, "--format", "json"] + (["--auto"] if auto else []) + [task]
+def run_opencode_once(ref: str, task: str, auto: bool, readonly: bool) -> dict:
+    """One-shot OpenCode run. Streams progress to the screen and returns what happened:
+    status, tokens, requests, seconds, the model's text output, tools it used, any error."""
+    args = ([exe("opencode"), "run", "-m", ref, "--format", "json"]
+            + (["--auto"] if auto else [])
+            + (["--agent", "plan"] if readonly else [])   # plan = OpenCode's no-edit agent
+            + [task])
+    started = time.time()
     proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace")
-    tokens_in = tokens_out = steps = 0
-    error, printed_text = "", False
+    result = {"model": ref, "in": 0, "out": 0, "requests": 0, "output": [], "tools": [], "error": ""}
     for line in proc.stdout:
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
-            error += line                           # non-JSON output = usually an error message
+            result["error"] += line                 # non-JSON output = usually an error message
             continue
         part = event.get("part", {})
         kind = event.get("type")
         if kind == "text":
             print(part.get("text", ""), flush=True)
-            printed_text = True
+            result["output"].append(part.get("text", ""))
         elif kind == "tool_use" or part.get("type") == "tool":
-            print(f"   [tool] {part.get('tool', '?')}", flush=True)
+            tool = part.get("tool", "?")
+            print(f"   [tool] {tool}", flush=True)
+            result["tools"].append(tool)
         elif kind == "step_finish":
             tok = part.get("tokens", {})
-            tokens_in += tok.get("input", 0) + tok.get("cache", {}).get("read", 0)
-            tokens_out += tok.get("output", 0) + tok.get("reasoning", 0)
-            steps += 1
+            result["in"] += tok.get("input", 0) + tok.get("cache", {}).get("read", 0)
+            result["out"] += tok.get("output", 0) + tok.get("reasoning", 0)
+            result["requests"] += 1
         elif kind == "error":
-            error += json.dumps(event.get("error", event))
+            result["error"] += json.dumps(event.get("error", event))
     proc.wait()
-    if error or (proc.returncode != 0 and not printed_text):
-        status = "limit" if is_limit_error(error) else "error"
-    else:
-        status = "ok"
-    return status, tokens_in, tokens_out, max(steps, 1), error.strip()
+    failed = result["error"] or (proc.returncode != 0 and not result["output"])
+    result["status"] = ("limit" if is_limit_error(result["error"]) else "error") if failed else "ok"
+    result["secs"] = round(time.time() - started, 1)
+    result["output"] = "\n".join(result["output"])
+    result["error"] = result["error"].strip()[:2000]
+    return result
 
 
-def cmd_do(cfg: dict, targets: list[str], task: str, auto: bool) -> int:
-    """`ai do [models/chains...] "task"`: one-shot, falls over to the next model on limits."""
+def cmd_do(cfg: dict, targets: list[str], task: str, auto: bool, readonly: bool) -> int:
+    """`ai do [models/chains...] "task"`: one-shot, falls over to the next model on limits.
+    Every attempt is logged under one task id, linked to whoever asked (you or a Claude session)."""
     refs = usable(cfg, [r for t in (targets or [cfg["default_chain"]]) for r in expand(cfg, t)])
     if not refs:
         raise SystemExit("No usable models (missing keys or all cooling down). Try `ai models`.")
-    prompt = task
-    for ref in refs:
+    task_id, who = new_task_id(), caller()
+    details = {"task": task_id, "mode": "do", "instruction": task, "readonly": readonly,
+               "folder": os.getcwd(), "started": datetime.now().astimezone().isoformat(timespec="seconds"),
+               **who, "attempts": []}
+    prompt, final = task, "failed"
+    for attempt, ref in enumerate(refs, 1):
         print(f"-> {ref}")
-        status, tin, tout, reqs, error = run_opencode_once(ref, prompt, auto)
-        log_usage("do", ref, tin, tout, reqs, status)
-        if status == "ok":
-            return 0
-        if status == "limit":
+        r = run_opencode_once(ref, prompt, auto, readonly)
+        details["attempts"].append(r)
+        log_usage("do", ref, r["in"], r["out"], max(r["requests"], 1), r["status"],
+                  task=task_id, attempt=attempt, secs=r["secs"], readonly=readonly, **who)
+        if r["status"] == "ok":
+            final = "ok"
+            break
+        if r["status"] == "limit":
             start_cooldown(ref)
             print(f"   limit reached; cooling down {COOLDOWN_MINUTES} min, trying next model")
         else:
-            print(f"   failed: {error[:200]}; trying next model")
+            print(f"   failed: {r['error'][:200]}; trying next model")
         prompt = ("(A previous attempt may have partly done this task. Check the current "
                   "state first and only do what is left.)\n\n" + task)
-    print("All models failed.")
-    return 1
+    details["status"] = final
+    save_task_details(task_id, details)
+    if final != "ok":
+        print("All models failed.")
+    return 0 if final == "ok" else 1
 
 
 def call_api(cfg: dict, ref: str, messages: list[dict], max_tokens: int | None = None) -> dict:
@@ -414,25 +452,41 @@ def cmd_ask(cfg: dict, targets: list[str], question: str) -> int:
             if cfg["providers"].get(r.split("/", 1)[0], {}).get("base_url")]
     if not refs:
         raise SystemExit("No API model available for `ask` (add keys to .env).")
-    for ref in refs:
+    task_id, who = new_task_id(), caller()
+    details = {"task": task_id, "mode": "ask", "instruction": question, "folder": os.getcwd(),
+               "started": datetime.now().astimezone().isoformat(timespec="seconds"),
+               **who, "attempts": [], "status": "failed"}
+    for attempt, ref in enumerate(refs, 1):
+        started = time.time()
         try:
             data = call_api(cfg, ref, [{"role": "user", "content": question}])
         except urllib.error.HTTPError as e:
             body = e.read().decode(errors="ignore")
             limited = e.code in (402, 403, 429, 529) or is_limit_error(body)
-            log_usage("ask", ref, status="limit" if limited else "error")
+            status = "limit" if limited else "error"
+            log_usage("ask", ref, status=status, task=task_id, attempt=attempt,
+                      secs=round(time.time() - started, 1), **who)
+            details["attempts"].append({"model": ref, "status": status, "error": body[:2000]})
             if limited:
                 start_cooldown(ref)
             print(f"-> {ref}: HTTP {e.code}, trying next")
             continue
         except Exception as e:
+            details["attempts"].append({"model": ref, "status": "error", "error": str(e)})
             print(f"-> {ref}: {e}, trying next")
             continue
-        usage = data.get("usage", {})
-        log_usage("ask", ref, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
-        print(f"[{ref}]\n{data['choices'][0]['message']['content']}")
-        return 0
-    return 1
+        usage, answer = data.get("usage", {}), data["choices"][0]["message"]["content"]
+        secs = round(time.time() - started, 1)
+        log_usage("ask", ref, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0),
+                  task=task_id, attempt=attempt, secs=secs, **who)
+        details["attempts"].append({"model": ref, "status": "ok", "secs": secs, "output": answer,
+                                    "in": usage.get("prompt_tokens", 0),
+                                    "out": usage.get("completion_tokens", 0)})
+        details["status"] = "ok"
+        print(f"[{ref}]\n{answer}")
+        break
+    save_task_details(task_id, details)
+    return 0 if details["status"] == "ok" else 1
 
 
 def usage_table() -> list[dict]:
@@ -478,25 +532,10 @@ def cmd_usage() -> int:
 
 
 def cmd_dash() -> int:
-    rows = usage_table()
-    top = max((r["today"][0] for r in rows), default=1) or 1
-    body = "".join(
-        f"<tr><td>{html.escape(r['model'])}</td>"
-        + "".join(f"<td>{r[w][0]}<small> req</small><br>{fmt(r[w][1])}<small> tok</small></td>"
-                  for w in ("5h", "today", "7d", "30d"))
-        + f"<td><div class=bar style='width:{100 * r['today'][0] / top:.0f}%'></div></td>"
-        + f"<td>{r['limits_hit'] or ''}</td></tr>" for r in rows)
-    page = f"""<!DOCTYPE html><html><head><meta charset=utf-8><title>agentic-army usage</title>
-<style>body{{font:14px system-ui;margin:2rem;color:#222}}table{{border-collapse:collapse;width:100%}}
-td,th{{padding:.5rem;border-bottom:1px solid #ddd;text-align:left}}small{{color:#888}}
-.bar{{height:10px;background:#4a7;border-radius:3px;min-width:2px}}</style></head><body>
-<h1>agentic-army usage</h1><p>All devices, updated {datetime.now():%Y-%m-%d %H:%M}</p>
-<table><tr><th>Model</th><th>5h</th><th>Today</th><th>7 days</th><th>30 days</th>
-<th>Today (bar)</th><th>Limits hit today</th></tr>{body}</table>
-<ul>{''.join(f'<li>{html.escape(x)}</li>' for x in REMINDERS)}</ul></body></html>"""
-    STATE.mkdir(exist_ok=True)
-    (STATE / "dashboard.html").write_text(page, encoding="utf-8")
-    webbrowser.open((STATE / "dashboard.html").as_uri())
+    """The dashboard lives in dashboard/build.py; this just runs it."""
+    global _logged_something
+    subprocess.run([sys.executable, str(HOME / "dashboard" / "build.py")], check=False)
+    _logged_something = True                         # build.py refreshed claude-sessions.json -> push it
     return 0
 
 
@@ -564,10 +603,11 @@ HELP = """ai - one command for your agent army
   ai                       interactive agent here, default model (AI_DEFAULT_MODEL)
   ai <model|chain>         interactive agent with that model, e.g. ai kimi
   ai "task"                interactive agent that starts on this task right away
-  ai do [models] "task"    one-shot; falls over to the next model on limits (--yes = auto-approve)
+  ai do [models] "task"    one-shot; falls over to the next model on limits
+                           --yes = auto-approve   --readonly = may run commands, can't edit files
   ai ask [model] "q"       quick answer, no files or browser
   ai claude | ai ag        open Claude Code (tier 1) / Antigravity (tier 2) here
-  ai usage | ai dash       usage across all devices (terminal / browser page)
+  ai usage | ai dash       usage table in the terminal / full agent dashboard in the browser
   ai models | ai check     list nicknames / test every model
   ai setup | ai sync       first-time checks / manual git pull+push
 """
@@ -585,12 +625,12 @@ def dispatch(cfg: dict, args: list[str]) -> int:
         print(HELP)
         return 0
     if command in ("do", "ask"):
-        auto = "--yes" in rest
-        rest = [a for a in rest if a != "--yes"]
+        auto, readonly = "--yes" in rest, "--readonly" in rest
+        rest = [a for a in rest if a not in ("--yes", "--readonly")]
         if not rest:
             raise SystemExit(f'Usage: ai {command} [models...] "your text"')
         if command == "do":
-            return cmd_do(cfg, rest[:-1], rest[-1], auto)
+            return cmd_do(cfg, rest[:-1], rest[-1], auto, readonly)
         return cmd_ask(cfg, rest[:-1], rest[-1])
     simple = {"usage": cmd_usage, "dash": cmd_dash, "models": lambda: cmd_models(cfg),
               "check": lambda: cmd_check(cfg), "setup": lambda: cmd_setup(cfg),
@@ -619,7 +659,7 @@ def main() -> None:
         git_push_now()
         return
     if args[:1] == ["_after_chat"]:                  # internal: count chat tokens, then push
-        log_session_usage(float(args[1]))
+        log_session_usage(float(args[1]), args[2])
         git_push_now()
         return
     STATE.mkdir(exist_ok=True)
