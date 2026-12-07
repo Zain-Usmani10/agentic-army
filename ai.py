@@ -312,7 +312,8 @@ def cmd_chat(cfg: dict, target: str, prompt: str | None = None) -> int:
         raise SystemExit("No models available. Run `ai setup` to check keys.")
     ref = refs[0]
     print(f"-> OpenCode with {ref}   (switch inside with /models)")
-    started_ms = time.time() * 1000
+    started_ms, task_id = time.time() * 1000, new_task_id()
+    log_usage("chat", ref, requests=0, status="started", task=task_id, attempt=0, **caller())
     args = [exe("opencode"), "-m", ref] + (["--prompt", prompt] if prompt else [])
     try:
         subprocess.run(args)
@@ -320,7 +321,7 @@ def cmd_chat(cfg: dict, target: str, prompt: str | None = None) -> int:
         pass
     # Counting tokens takes a few seconds (OpenCode export), so do it + the push in the
     # background from this folder (OpenCode lists sessions per folder).
-    run_in_background("_after_chat", str(started_ms), new_task_id(), cwd=os.getcwd())
+    run_in_background("_after_chat", str(started_ms), task_id, cwd=os.getcwd())
     return 0
 
 
@@ -351,7 +352,9 @@ def log_session_usage(started_ms: float, task_id: str) -> None:
             t[2] += tokens.get("output", 0) + tokens.get("reasoning", 0)
     seconds = int(time.time() - started_ms / 1000)
     for ref, (reqs, tin, tout) in totals.items():
-        log_usage("chat", ref, tin, tout, reqs, task=task_id, secs=seconds, **caller())
+        log_usage("chat", ref, tin, tout, reqs, task=task_id, attempt=1, secs=seconds, **caller())
+    if not totals:                                   # closed without sending anything
+        log_usage("chat", "-", requests=0, status="empty", task=task_id, attempt=1, secs=seconds)
 
 
 def run_opencode_once(ref: str, task: str, auto: bool, readonly: bool) -> dict:
@@ -406,6 +409,11 @@ def cmd_do(cfg: dict, targets: list[str], task: str, auto: bool, readonly: bool)
     details = {"task": task_id, "mode": "do", "instruction": task, "readonly": readonly,
                "folder": os.getcwd(), "started": datetime.now().astimezone().isoformat(timespec="seconds"),
                **who, "attempts": []}
+    # "started" marker (0 requests, 0 tokens): lets the dashboard show the task as running,
+    # or as unfinished if it never gets a final status (crash, closed terminal...).
+    log_usage("do", refs[0], requests=0, status="started", task=task_id, attempt=0,
+              readonly=readonly, **who)
+    save_task_details(task_id, {**details, "status": "running"})
     prompt, final = task, "failed"
     for attempt, ref in enumerate(refs, 1):
         print(f"-> {ref}")
@@ -413,6 +421,7 @@ def cmd_do(cfg: dict, targets: list[str], task: str, auto: bool, readonly: bool)
         details["attempts"].append(r)
         log_usage("do", ref, r["in"], r["out"], max(r["requests"], 1), r["status"],
                   task=task_id, attempt=attempt, secs=r["secs"], readonly=readonly, **who)
+        save_task_details(task_id, {**details, "status": "running"})   # progress so far
         if r["status"] == "ok":
             final = "ok"
             break
@@ -531,10 +540,13 @@ def cmd_usage() -> int:
     return 0
 
 
-def cmd_dash() -> int:
-    """The dashboard lives in dashboard/build.py; this just runs it."""
+def cmd_dash(rest: list[str]) -> int:
+    """The dashboard lives in dashboard/build.py; this just runs it (`ai dash --live` = auto-refresh)."""
     global _logged_something
-    subprocess.run([sys.executable, str(HOME / "dashboard" / "build.py")], check=False)
+    try:
+        subprocess.run([sys.executable, str(HOME / "dashboard" / "build.py"), *rest], check=False)
+    except KeyboardInterrupt:
+        pass
     _logged_something = True                         # build.py refreshed claude-sessions.json -> push it
     return 0
 
@@ -608,6 +620,7 @@ HELP = """ai - one command for your agent army
   ai ask [model] "q"       quick answer, no files or browser
   ai claude | ai ag        open Claude Code (tier 1) / Antigravity (tier 2) here
   ai usage | ai dash       usage table in the terminal / full agent dashboard in the browser
+                           ai dash --live = keeps refreshing (shows running tasks)
   ai models | ai check     list nicknames / test every model
   ai setup | ai sync       first-time checks / manual git pull+push
 """
@@ -632,7 +645,7 @@ def dispatch(cfg: dict, args: list[str]) -> int:
         if command == "do":
             return cmd_do(cfg, rest[:-1], rest[-1], auto, readonly)
         return cmd_ask(cfg, rest[:-1], rest[-1])
-    simple = {"usage": cmd_usage, "dash": cmd_dash, "models": lambda: cmd_models(cfg),
+    simple = {"usage": cmd_usage, "dash": lambda: cmd_dash(rest), "models": lambda: cmd_models(cfg),
               "check": lambda: cmd_check(cfg), "setup": lambda: cmd_setup(cfg),
               "sync": lambda: (git_pull(), git_push_now(), print("Synced."))[-1] or 0}
     if command in simple:

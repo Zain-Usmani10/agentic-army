@@ -14,6 +14,7 @@ Run with `ai dash`, or directly: python dashboard/build.py
 """
 import json
 import sys
+import time
 import webbrowser
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -102,9 +103,26 @@ def build(open_browser: bool = True) -> Path:
     out.write_text(page, encoding="utf-8")
     if open_browser:
         webbrowser.open(out.as_uri())
-    print(f"Dashboard: {out}")
+    if open_browser:
+        print(f"Dashboard: {out}")
     return out
 
 
+def live(every: int = 10) -> None:
+    """Rebuild every few seconds; the page (with Live on) reloads itself to pick it up."""
+    build(open_browser=True)
+    print(f"Live mode: rebuilding every {every}s. Ctrl+C to stop.")
+    try:
+        while True:
+            time.sleep(every)
+            ai.git_pull()                            # other devices' activity too
+            build(open_browser=False)
+    except KeyboardInterrupt:
+        pass
+
+
 if __name__ == "__main__":
-    build(open_browser="--no-open" not in sys.argv)
+    if "--live" in sys.argv:
+        live()
+    else:
+        build(open_browser="--no-open" not in sys.argv)
