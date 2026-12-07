@@ -51,6 +51,7 @@ git clone https://github.com/Zain-Usmani10/agentic-army
 cd agentic-army
 pip install -e .                 # makes `ai` a global command
 npm i -g opencode-ai             # the Tier 3 agent
+npm i -g @playwright/mcp         # browser tool (global = starts in <1s instead of ~5s via npx)
 copy .env.example .env           # then paste your API keys into .env
 ai setup                         # checks keys, writes OpenCode config, installs /delegate
 ```

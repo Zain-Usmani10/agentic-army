@@ -124,12 +124,16 @@ def git_push_now() -> None:
         sync_log(f"push skipped: {e}")
 
 
-def git_push_background() -> None:
-    """Run git_push_now in a separate hidden process so you never wait for the network."""
+def run_in_background(*args: str, cwd: Path | str = HOME) -> None:
+    """Start `python ai.py <args>` as a hidden, separate process; `ai` exits without waiting."""
     flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
-    subprocess.Popen([sys.executable, str(HOME / "ai.py"), "_push"], cwd=HOME,
+    subprocess.Popen([sys.executable, str(HOME / "ai.py"), *args], cwd=cwd,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)
+
+
+def git_push_background() -> None:
+    run_in_background("_push")
 
 
 # =============================================================================
@@ -264,10 +268,12 @@ def ensure_opencode_config(cfg: dict) -> None:
                 models.setdefault(m["id"], {"name": f"{m['id']} ({alias})"})
 
     # Browser tool: Playwright MCP in extension mode = drives YOUR real Chrome.
-    npx = ["cmd", "/c", "npx"] if os.name == "nt" else ["npx"]
+    # Prefer the global install (starts in <1s); npx works too but re-checks npm (~5s).
+    shell = ["cmd", "/c"] if os.name == "nt" else []
+    browser = (["playwright-mcp"] if shutil.which("playwright-mcp")
+               else ["npx", "-y", "@playwright/mcp@latest"])
     conf.setdefault("mcp", {})["browser"] = {
-        "type": "local", "enabled": True,
-        "command": npx + ["-y", "@playwright/mcp@latest", "--extension"]}
+        "type": "local", "enabled": True, "command": shell + browser + ["--extension"]}
 
     if json.dumps(conf, sort_keys=True) != before:
         OPENCODE_CFG.parent.mkdir(parents=True, exist_ok=True)
@@ -293,7 +299,9 @@ def cmd_chat(cfg: dict, target: str, prompt: str | None = None) -> int:
         subprocess.run(args)
     except KeyboardInterrupt:
         pass
-    log_session_usage(started_ms)
+    # Counting tokens takes a few seconds (OpenCode export), so do it + the push in the
+    # background from this folder (OpenCode lists sessions per folder).
+    run_in_background("_after_chat", str(started_ms), cwd=os.getcwd())
     return 0
 
 
@@ -305,7 +313,7 @@ def log_session_usage(started_ms: float) -> None:
     except Exception:
         return
     totals: dict[str, list[int]] = {}               # ref -> [requests, in, out]
-    for session_id in re.findall(r"^(ses_\S+)", listing, re.M)[:5]:
+    for session_id in re.findall(r"^(ses_\S+)", listing, re.M)[:3]:   # newest first
         try:
             data = json.loads(subprocess.run([exe("opencode"), "export", session_id],
                                              capture_output=True, text=True, timeout=30,
@@ -534,7 +542,7 @@ def cmd_setup(cfg: dict) -> int:
     for name, p in cfg["providers"].items():
         if p.get("key_env"):
             print(f"Key {p['key_env']:<32}{'set' if os.environ.get(p['key_env']) else 'MISSING'}")
-    print(f"npx (browser):   {'found' if shutil.which('npx') else 'MISSING - install Node.js'}")
+    print(f"Browser tool:    {'fast (global playwright-mcp)' if shutil.which('playwright-mcp') else 'slow via npx - run: npm i -g @playwright/mcp'}")
     commands_dir = Path.home() / ".claude" / "commands"       # Claude Code's global slash commands
     commands_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy(HOME / "delegate.md", commands_dir / "delegate.md")
@@ -608,6 +616,10 @@ def main() -> None:
     load_env()
     args = sys.argv[1:]
     if args[:1] == ["_push"]:                        # internal: the background push process
+        git_push_now()
+        return
+    if args[:1] == ["_after_chat"]:                  # internal: count chat tokens, then push
+        log_session_usage(float(args[1]))
         git_push_now()
         return
     STATE.mkdir(exist_ok=True)
