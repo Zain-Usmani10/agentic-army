@@ -368,6 +368,7 @@ def run_opencode_once(ref: str, task: str, auto: bool, readonly: bool) -> dict:
     proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace")
     result = {"model": ref, "in": 0, "out": 0, "requests": 0, "output": [], "tools": [], "error": ""}
+    last_reason = ""                                # why the model's last step ended
     for line in proc.stdout:
         try:
             event = json.loads(line)
@@ -388,9 +389,16 @@ def run_opencode_once(ref: str, task: str, auto: bool, readonly: bool) -> dict:
             result["in"] += tok.get("input", 0) + tok.get("cache", {}).get("read", 0)
             result["out"] += tok.get("output", 0) + tok.get("reasoning", 0)
             result["requests"] += 1
+            last_reason = part.get("reason", "")
         elif kind == "error":
             result["error"] += json.dumps(event.get("error", event))
     proc.wait()
+    # A run only counts as done if the model finished normally ("stop") AND said something.
+    # Otherwise it was cut off (e.g. hit its output limit mid-way) - a silent failure.
+    if not result["error"] and (last_reason not in ("stop", "end_turn", "") or not result["output"]):
+        result["error"] = (f"model stopped without finishing (last step ended: "
+                           f"'{last_reason or 'unknown'}', final message: "
+                           f"{'yes' if result['output'] else 'none'}) - likely cut off")
     failed = result["error"] or (proc.returncode != 0 and not result["output"])
     result["status"] = ("limit" if is_limit_error(result["error"]) else "error") if failed else "ok"
     result["secs"] = round(time.time() - started, 1)
