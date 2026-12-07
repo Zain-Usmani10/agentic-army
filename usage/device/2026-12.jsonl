@@ -1,0 +1,1 @@
+{"t": "2026-12-07T10:03:47-05:00", "device": "device", "mode": "do", "model": "opencode/deepseek-v4.1-flash-free", "requests": 26, "in": 128510, "out": 40141, "status": "error", "task": "20261206-234341-1077", "attempt": 1, "secs": 33577.7, "readonly": false, "by": "claude", "parent": "f227f7ad-2e72-415d-bc0d-3c493b9ea771"}
