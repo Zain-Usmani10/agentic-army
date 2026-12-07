@@ -1,0 +1,627 @@
+"""
+ai.py - the `ai` command: one entry point for a tiered "army" of AI agents.
+
+  Tier 1  Claude Code  (paid brain)              -> ai claude
+  Tier 2  Antigravity  (free weekly quota)       -> ai ag
+  Tier 3  OpenCode + free models (this file)     -> ai, ai <model>, ai do, ai ask
+
+Sections:
+  1. Paths and config      - find the repo, read .env and models.yaml
+  2. Git sync              - pull at start, push usage in the background at the end
+  3. Usage log             - one JSONL file per device per month (never stores prompts)
+  4. Models and chains     - nickname -> provider/model, fallback order, cooldowns
+  5. OpenCode setup        - registers providers + the browser tool in OpenCode's config
+  6. Commands              - chat, do, ask, usage, dash, models, check, setup, sync, claude, ag
+  7. Entry point           - reads what you typed and calls the right command
+"""
+from __future__ import annotations
+
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import webbrowser
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import yaml
+
+# =============================================================================
+# 1. PATHS AND CONFIG
+# =============================================================================
+HOME = Path(__file__).resolve().parent            # the agentic-army repo folder
+STATE = HOME / ".state"                           # per-device scratch (gitignored)
+USAGE_DIR = HOME / "usage"                        # synced usage logs
+OPENCODE_CFG = Path.home() / ".config" / "opencode" / "opencode.json"
+
+# Words/codes in an error that mean "out of quota or rate-limited" -> try the next model.
+LIMIT_SIGNS = ("429", "402", "403", "529", "rate limit", "rate_limit", "ratelimit", "quota",
+               "too many requests", "exhausted", "insufficient", "overloaded", "freetieronly")
+COOLDOWN_MINUTES = 15                             # how long to skip a model after a limit hit
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
+def load_env() -> None:
+    """Copy KEY=value lines from .env into the environment (real env vars win)."""
+    env_file = HOME / ".env"
+    if not env_file.exists():
+        return
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        value = value.strip().strip('"').strip("'")
+        if value and key.strip() not in os.environ:
+            os.environ[key.strip()] = value
+
+
+def load_config() -> dict:
+    return yaml.safe_load((HOME / "models.yaml").read_text(encoding="utf-8"))
+
+
+def device() -> str:
+    return os.environ.get("AI_DEVICE") or "device"
+
+
+def exe(name: str) -> str:
+    """Full path of a program. On Windows, unwrap npm's .cmd shim to the real .exe
+    so task text with characters like & or | is passed through safely."""
+    path = shutil.which(name)
+    if not path:
+        raise SystemExit(f"'{name}' is not installed or not on PATH.")
+    if path.lower().endswith(".cmd"):
+        match = re.search(r'"%dp0%\\([^"]+\.exe)"', Path(path).read_text(errors="ignore"))
+        if match and (Path(path).parent / match.group(1)).exists():
+            return str(Path(path).parent / match.group(1))
+    return path
+
+
+# =============================================================================
+# 2. GIT SYNC
+# =============================================================================
+def git(*args: str, timeout: int = 20) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(HOME), *args], capture_output=True, text=True,
+                          timeout=timeout, creationflags=NO_WINDOW)
+
+
+def sync_log(message: str) -> None:
+    STATE.mkdir(exist_ok=True)
+    with (STATE / "sync.log").open("a", encoding="utf-8") as f:
+        f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}  {message}\n")
+
+
+def git_pull() -> None:
+    """Get other devices' usage. Silent; if offline or conflicted, skip and log it."""
+    try:
+        result = git("pull", "--rebase", "--autostash", "-q", timeout=15)
+        if result.returncode != 0:
+            git("rebase", "--abort")
+            sync_log("pull failed: " + result.stderr.strip())
+    except Exception as e:  # offline, timeout, git missing...
+        sync_log(f"pull skipped: {e}")
+
+
+def git_push_now() -> None:
+    """Commit ONLY the usage/ folder, rebase onto the latest, push."""
+    try:
+        git("add", "usage")
+        if git("diff", "--cached", "--quiet", "--", "usage").returncode != 0:
+            git("commit", "-q", "-m", f"usage: {device()} {datetime.now():%Y-%m-%d %H:%M}",
+                "--", "usage")
+        git_pull()
+        result = git("push", "-q", timeout=30)
+        if result.returncode != 0:
+            sync_log("push failed: " + result.stderr.strip())
+    except Exception as e:
+        sync_log(f"push skipped: {e}")
+
+
+def git_push_background() -> None:
+    """Run git_push_now in a separate hidden process so you never wait for the network."""
+    flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
+    subprocess.Popen([sys.executable, str(HOME / "ai.py"), "_push"], cwd=HOME,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, creationflags=flags, close_fds=True)
+
+
+# =============================================================================
+# 3. USAGE LOG
+# =============================================================================
+_logged_something = False
+
+
+def log_usage(mode: str, model: str, tokens_in: int = 0, tokens_out: int = 0,
+              requests: int = 1, status: str = "ok") -> None:
+    """Append one line to usage/<device>/<YYYY-MM>.jsonl. No prompt text, ever."""
+    global _logged_something
+    record = {"t": datetime.now().astimezone().isoformat(timespec="seconds"), "device": device(),
+              "mode": mode, "model": model, "requests": requests,
+              "in": tokens_in, "out": tokens_out, "status": status}
+    file = USAGE_DIR / device() / f"{datetime.now():%Y-%m}.jsonl"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with file.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
+    _logged_something = True
+
+
+def read_usage() -> list[dict]:
+    records = []
+    for file in USAGE_DIR.glob("*/*.jsonl"):
+        for line in file.read_text(encoding="utf-8").splitlines():
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError:
+                pass
+    return records
+
+
+# =============================================================================
+# 4. MODELS AND CHAINS
+# =============================================================================
+def model_ref(cfg: dict, alias: str) -> str:
+    m = cfg["models"][alias]
+    return f"{m['provider']}/{m['id']}"          # the "provider/model" form OpenCode uses
+
+
+def free_models() -> list[str]:
+    """Today's OpenCode free models, asked from OpenCode once a day and cached."""
+    cache = STATE / "free_models.json"
+    today = datetime.now().strftime("%Y-%m-%d")
+    if cache.exists():
+        data = json.loads(cache.read_text())
+        if data.get("date") == today:
+            return data["models"]
+    try:
+        out = subprocess.run([exe("opencode"), "models", "opencode"], capture_output=True,
+                             text=True, timeout=60, creationflags=NO_WINDOW).stdout
+    except Exception:
+        return []
+    models = [line.strip() for line in out.splitlines() if line.strip().endswith("-free")]
+    STATE.mkdir(exist_ok=True)
+    cache.write_text(json.dumps({"date": today, "models": models}))
+    return models
+
+
+def is_target(cfg: dict, word: str) -> bool:
+    return word in cfg["models"] or word in cfg["chains"] or word == "free" or "/" in word
+
+
+def expand(cfg: dict, target: str) -> list[str]:
+    """Turn a nickname, chain name, 'free', or raw provider/model into a list of refs."""
+    if target in cfg["chains"]:
+        return [ref for item in cfg["chains"][target] for ref in expand(cfg, item)]
+    if target == "free":
+        return free_models()
+    if target in cfg["models"]:
+        return [model_ref(cfg, target)]
+    if "/" in target:
+        return [target]
+    raise SystemExit(f"Unknown model or chain: '{target}'. See `ai models`.")
+
+
+def cooldowns() -> dict:
+    file = STATE / "cooldowns.json"
+    return json.loads(file.read_text()) if file.exists() else {}
+
+
+def start_cooldown(ref: str) -> None:
+    data = cooldowns()
+    data[ref] = time.time() + COOLDOWN_MINUTES * 60
+    STATE.mkdir(exist_ok=True)
+    (STATE / "cooldowns.json").write_text(json.dumps(data))
+
+
+def has_key(cfg: dict, ref: str) -> bool:
+    key_env = cfg["providers"].get(ref.split("/", 1)[0], {}).get("key_env")
+    return key_env is None or bool(os.environ.get(key_env))
+
+
+def usable(cfg: dict, refs: list[str]) -> list[str]:
+    """Drop duplicates, models without an API key, and models cooling down."""
+    now, cool, seen, out = time.time(), cooldowns(), set(), []
+    for ref in refs:
+        if ref in seen or not has_key(cfg, ref) or cool.get(ref, 0) > now:
+            continue
+        seen.add(ref)
+        out.append(ref)
+    return out
+
+
+def is_limit_error(text: str) -> bool:
+    return any(sign in text.lower() for sign in LIMIT_SIGNS)
+
+
+# =============================================================================
+# 5. OPENCODE SETUP
+# =============================================================================
+def ensure_opencode_config(cfg: dict) -> None:
+    """Write our providers, models and the browser tool into OpenCode's global config.
+    Runs every time but only writes when something changed; your own settings are kept."""
+    conf = (json.loads(OPENCODE_CFG.read_text(encoding="utf-8")) if OPENCODE_CFG.exists()
+            else {"$schema": "https://opencode.ai/config.json"})
+    before = json.dumps(conf, sort_keys=True)
+
+    providers = conf.setdefault("provider", {})
+    for name, p in cfg["providers"].items():
+        if name == "opencode":                      # OpenCode's own free models need nothing
+            continue
+        entry = providers.setdefault(name, {})
+        if p.get("opencode") == "custom":           # OpenCode doesn't know it: describe it
+            entry.update({"npm": "@ai-sdk/openai-compatible", "name": name,
+                          "options": {"baseURL": p["base_url"].rstrip("/"),
+                                      "apiKey": "{env:%s}" % p["key_env"]}})
+        models = entry.setdefault("models", {})
+        for alias, m in cfg["models"].items():
+            if m["provider"] == name:
+                models.setdefault(m["id"], {"name": f"{m['id']} ({alias})"})
+
+    # Browser tool: Playwright MCP in extension mode = drives YOUR real Chrome.
+    npx = ["cmd", "/c", "npx"] if os.name == "nt" else ["npx"]
+    conf.setdefault("mcp", {})["browser"] = {
+        "type": "local", "enabled": True,
+        "command": npx + ["-y", "@playwright/mcp@latest", "--extension"]}
+
+    if json.dumps(conf, sort_keys=True) != before:
+        OPENCODE_CFG.parent.mkdir(parents=True, exist_ok=True)
+        OPENCODE_CFG.write_text(json.dumps(conf, indent=2), encoding="utf-8")
+
+
+# =============================================================================
+# 6. COMMANDS
+# =============================================================================
+def cmd_chat(cfg: dict, target: str, prompt: str | None = None) -> int:
+    """`ai`, `ai <model>`, `ai "task"`: open OpenCode interactively in this folder."""
+    refs = usable(cfg, expand(cfg, target))
+    if not refs:
+        print(f"No usable model for '{target}' (missing key or cooling down). Using a free model.")
+        refs = usable(cfg, free_models())
+    if not refs:
+        raise SystemExit("No models available. Run `ai setup` to check keys.")
+    ref = refs[0]
+    print(f"-> OpenCode with {ref}   (switch inside with /models)")
+    started_ms = time.time() * 1000
+    args = [exe("opencode"), "-m", ref] + (["--prompt", prompt] if prompt else [])
+    try:
+        subprocess.run(args)
+    except KeyboardInterrupt:
+        pass
+    log_session_usage(started_ms)
+    return 0
+
+
+def log_session_usage(started_ms: float) -> None:
+    """After an interactive session, read token counts back from OpenCode's own records."""
+    try:
+        listing = subprocess.run([exe("opencode"), "session", "list"], capture_output=True,
+                                 text=True, timeout=30, creationflags=NO_WINDOW).stdout
+    except Exception:
+        return
+    totals: dict[str, list[int]] = {}               # ref -> [requests, in, out]
+    for session_id in re.findall(r"^(ses_\S+)", listing, re.M)[:5]:
+        try:
+            data = json.loads(subprocess.run([exe("opencode"), "export", session_id],
+                                             capture_output=True, text=True, timeout=30,
+                                             creationflags=NO_WINDOW).stdout)
+        except Exception:
+            continue
+        for msg in data.get("messages", []):
+            info = msg.get("info", {})
+            if info.get("role") != "assistant" or info.get("time", {}).get("created", 0) < started_ms:
+                continue
+            ref = f"{info.get('providerID', '?')}/{info.get('modelID', '?')}"
+            tokens = info.get("tokens", {})
+            t = totals.setdefault(ref, [0, 0, 0])
+            t[0] += 1
+            t[1] += tokens.get("input", 0) + tokens.get("cache", {}).get("read", 0)
+            t[2] += tokens.get("output", 0) + tokens.get("reasoning", 0)
+    for ref, (reqs, tin, tout) in totals.items():
+        log_usage("chat", ref, tin, tout, reqs)
+
+
+def run_opencode_once(ref: str, task: str, auto: bool) -> tuple[str, int, int, int, str]:
+    """One-shot OpenCode run. Streams progress; returns (status, in, out, requests, error)."""
+    args = [exe("opencode"), "run", "-m", ref, "--format", "json"] + (["--auto"] if auto else []) + [task]
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, encoding="utf-8", errors="replace")
+    tokens_in = tokens_out = steps = 0
+    error, printed_text = "", False
+    for line in proc.stdout:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            error += line                           # non-JSON output = usually an error message
+            continue
+        part = event.get("part", {})
+        kind = event.get("type")
+        if kind == "text":
+            print(part.get("text", ""), flush=True)
+            printed_text = True
+        elif kind == "tool_use" or part.get("type") == "tool":
+            print(f"   [tool] {part.get('tool', '?')}", flush=True)
+        elif kind == "step_finish":
+            tok = part.get("tokens", {})
+            tokens_in += tok.get("input", 0) + tok.get("cache", {}).get("read", 0)
+            tokens_out += tok.get("output", 0) + tok.get("reasoning", 0)
+            steps += 1
+        elif kind == "error":
+            error += json.dumps(event.get("error", event))
+    proc.wait()
+    if error or (proc.returncode != 0 and not printed_text):
+        status = "limit" if is_limit_error(error) else "error"
+    else:
+        status = "ok"
+    return status, tokens_in, tokens_out, max(steps, 1), error.strip()
+
+
+def cmd_do(cfg: dict, targets: list[str], task: str, auto: bool) -> int:
+    """`ai do [models/chains...] "task"`: one-shot, falls over to the next model on limits."""
+    refs = usable(cfg, [r for t in (targets or [cfg["default_chain"]]) for r in expand(cfg, t)])
+    if not refs:
+        raise SystemExit("No usable models (missing keys or all cooling down). Try `ai models`.")
+    prompt = task
+    for ref in refs:
+        print(f"-> {ref}")
+        status, tin, tout, reqs, error = run_opencode_once(ref, prompt, auto)
+        log_usage("do", ref, tin, tout, reqs, status)
+        if status == "ok":
+            return 0
+        if status == "limit":
+            start_cooldown(ref)
+            print(f"   limit reached; cooling down {COOLDOWN_MINUTES} min, trying next model")
+        else:
+            print(f"   failed: {error[:200]}; trying next model")
+        prompt = ("(A previous attempt may have partly done this task. Check the current "
+                  "state first and only do what is left.)\n\n" + task)
+    print("All models failed.")
+    return 1
+
+
+def call_api(cfg: dict, ref: str, messages: list[dict], max_tokens: int | None = None) -> dict:
+    """Plain chat request to a provider's OpenAI-compatible endpoint (no OpenCode)."""
+    provider, model_id = ref.split("/", 1)
+    p = cfg["providers"][provider]
+    body = {"model": model_id, "messages": messages}
+    if max_tokens:
+        body["max_tokens"] = max_tokens
+    request = urllib.request.Request(
+        p["base_url"].rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
+        headers={"Authorization": f"Bearer {os.environ[p['key_env']]}",
+                 "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=120) as response:
+        return json.load(response)
+
+
+def cmd_ask(cfg: dict, targets: list[str], question: str) -> int:
+    """`ai ask [model] "question"`: quick answer, no files/browser, cheapest option."""
+    chosen = targets or ["flash", "gptoss", "lite"]
+    refs = [r for r in usable(cfg, [r for t in chosen for r in expand(cfg, t)])
+            if cfg["providers"].get(r.split("/", 1)[0], {}).get("base_url")]
+    if not refs:
+        raise SystemExit("No API model available for `ask` (add keys to .env).")
+    for ref in refs:
+        try:
+            data = call_api(cfg, ref, [{"role": "user", "content": question}])
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="ignore")
+            limited = e.code in (402, 403, 429, 529) or is_limit_error(body)
+            log_usage("ask", ref, status="limit" if limited else "error")
+            if limited:
+                start_cooldown(ref)
+            print(f"-> {ref}: HTTP {e.code}, trying next")
+            continue
+        except Exception as e:
+            print(f"-> {ref}: {e}, trying next")
+            continue
+        usage = data.get("usage", {})
+        log_usage("ask", ref, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
+        print(f"[{ref}]\n{data['choices'][0]['message']['content']}")
+        return 0
+    return 1
+
+
+def usage_table() -> list[dict]:
+    """Per model: requests and tokens in the last 5h, today, 7 days, 30 days."""
+    now = datetime.now().astimezone()
+    windows = {"5h": now - timedelta(hours=5), "today": now.replace(hour=0, minute=0, second=0),
+               "7d": now - timedelta(days=7), "30d": now - timedelta(days=30)}
+    rows: dict[str, dict] = {}
+    for r in read_usage():
+        when = datetime.fromisoformat(r["t"])
+        row = rows.setdefault(r["model"], {"model": r["model"], "limits_hit": 0,
+                                           **{w: [0, 0] for w in windows}})
+        for name, since in windows.items():
+            if when >= since:
+                row[name][0] += r.get("requests", 1)
+                row[name][1] += r.get("in", 0) + r.get("out", 0)
+        if r.get("status") == "limit" and when >= windows["today"]:
+            row["limits_hit"] += 1
+    return sorted(rows.values(), key=lambda row: -row["30d"][1])
+
+
+def fmt(n: int) -> str:
+    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1e3 else str(n)
+
+
+REMINDERS = ["Claude Code (5-hour + weekly limits): type /usage inside `claude`",
+             "Antigravity (weekly quota): shown inside the Antigravity app"]
+
+
+def cmd_usage() -> int:
+    rows = usage_table()
+    print(f"{'model':<48}{'5h':>12}{'today':>12}{'7 days':>12}{'30 days':>12}  limits today")
+    print("-" * 110)
+    for r in rows:
+        cells = "".join(f"{r[w][0]:>5} {fmt(r[w][1]):>6}" for w in ("5h", "today", "7d", "30d"))
+        print(f"{r['model'][:47]:<48}{cells}  {r['limits_hit'] or ''}")
+    if not rows:
+        print("(no usage logged yet)")
+    print("\nEach cell = requests and tokens, summed across all your devices.")
+    for line in REMINDERS:
+        print("  * " + line)
+    return 0
+
+
+def cmd_dash() -> int:
+    rows = usage_table()
+    top = max((r["today"][0] for r in rows), default=1) or 1
+    body = "".join(
+        f"<tr><td>{html.escape(r['model'])}</td>"
+        + "".join(f"<td>{r[w][0]}<small> req</small><br>{fmt(r[w][1])}<small> tok</small></td>"
+                  for w in ("5h", "today", "7d", "30d"))
+        + f"<td><div class=bar style='width:{100 * r['today'][0] / top:.0f}%'></div></td>"
+        + f"<td>{r['limits_hit'] or ''}</td></tr>" for r in rows)
+    page = f"""<!DOCTYPE html><html><head><meta charset=utf-8><title>agentic-army usage</title>
+<style>body{{font:14px system-ui;margin:2rem;color:#222}}table{{border-collapse:collapse;width:100%}}
+td,th{{padding:.5rem;border-bottom:1px solid #ddd;text-align:left}}small{{color:#888}}
+.bar{{height:10px;background:#4a7;border-radius:3px;min-width:2px}}</style></head><body>
+<h1>agentic-army usage</h1><p>All devices, updated {datetime.now():%Y-%m-%d %H:%M}</p>
+<table><tr><th>Model</th><th>5h</th><th>Today</th><th>7 days</th><th>30 days</th>
+<th>Today (bar)</th><th>Limits hit today</th></tr>{body}</table>
+<ul>{''.join(f'<li>{html.escape(x)}</li>' for x in REMINDERS)}</ul></body></html>"""
+    STATE.mkdir(exist_ok=True)
+    (STATE / "dashboard.html").write_text(page, encoding="utf-8")
+    webbrowser.open((STATE / "dashboard.html").as_uri())
+    return 0
+
+
+def cmd_models(cfg: dict) -> int:
+    now, cool = time.time(), cooldowns()
+    print(f"{'nickname':<10}{'model':<42}{'tier':<6}{'good for':<40}status")
+    for alias, m in cfg["models"].items():
+        ref = model_ref(cfg, alias)
+        status = ("no key" if not has_key(cfg, ref) else
+                  f"cooling {int((cool[ref] - now) / 60) + 1}m" if cool.get(ref, 0) > now else "ready")
+        print(f"{alias:<10}{ref:<42}{m.get('tier', ''):<6}{', '.join(m.get('good_for', [])):<40}{status}")
+    print(f"\nfree      {len(free_models())} OpenCode free models today: "
+          + ", ".join(r.split('/')[1] for r in free_models()))
+    print("\nchains:  " + "   ".join(f"{k} = {' > '.join(v)}" for k, v in cfg["chains"].items()))
+    return 0
+
+
+def cmd_check(cfg: dict) -> int:
+    """Send a tiny request to every API model and report which ones work."""
+    for alias in cfg["models"]:
+        ref = model_ref(cfg, alias)
+        if not has_key(cfg, ref):
+            print(f"  -  {alias:<10}{ref}  (no key)")
+            continue
+        try:
+            data = call_api(cfg, ref, [{"role": "user", "content": "Reply OK"}], max_tokens=16)
+            usage = data.get("usage", {})
+            log_usage("check", ref, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
+            print(f"  OK {alias:<10}{ref}")
+        except urllib.error.HTTPError as e:
+            print(f"  XX {alias:<10}{ref}  HTTP {e.code}: {e.read().decode(errors='ignore')[:120]}")
+        except Exception as e:
+            print(f"  XX {alias:<10}{ref}  {e}")
+    (STATE / "free_models.json").unlink(missing_ok=True)   # force a fresh free-model list
+    print(f"  {len(free_models())} OpenCode free models listed today.")
+    return 0
+
+
+def cmd_setup(cfg: dict) -> int:
+    print(f"Repo:            {HOME}")
+    print(f"Device name:     {device()}   (AI_DEVICE in .env)")
+    print(f"OpenCode config: {OPENCODE_CFG}  (providers + browser tool written)")
+    for name, p in cfg["providers"].items():
+        if p.get("key_env"):
+            print(f"Key {p['key_env']:<32}{'set' if os.environ.get(p['key_env']) else 'MISSING'}")
+    print(f"npx (browser):   {'found' if shutil.which('npx') else 'MISSING - install Node.js'}")
+    print("\nBrowser, one time: install the 'Playwright MCP Bridge' extension in Chrome.\n"
+          "The first browser task asks you to pick/allow a tab; after that it just works.")
+    return 0
+
+
+def cmd_passthrough(cfg: dict, tool: str, rest: list[str]) -> int:
+    program = cfg["tools"][tool]
+    if not shutil.which(program):
+        raise SystemExit(f"'{program}' is not installed.")
+    return subprocess.run([shutil.which(program), *(rest or (["."] if tool == "antigravity" else []))]).returncode
+
+
+HELP = """ai - one command for your agent army
+
+  ai                       interactive agent here, default model (AI_DEFAULT_MODEL)
+  ai <model|chain>         interactive agent with that model, e.g. ai kimi
+  ai "task"                interactive agent that starts on this task right away
+  ai do [models] "task"    one-shot; falls over to the next model on limits (--yes = auto-approve)
+  ai ask [model] "q"       quick answer, no files or browser
+  ai claude | ai ag        open Claude Code (tier 1) / Antigravity (tier 2) here
+  ai usage | ai dash       usage across all devices (terminal / browser page)
+  ai models | ai check     list nicknames / test every model
+  ai setup | ai sync       first-time checks / manual git pull+push
+"""
+
+
+# =============================================================================
+# 7. ENTRY POINT
+# =============================================================================
+def dispatch(cfg: dict, args: list[str]) -> int:
+    default = os.environ.get("AI_DEFAULT_MODEL") or cfg.get("default_model") or "free"
+    if not args:
+        return cmd_chat(cfg, default)
+    command, rest = args[0], args[1:]
+    if command in ("help", "-h", "--help"):
+        print(HELP)
+        return 0
+    if command in ("do", "ask"):
+        auto = "--yes" in rest
+        rest = [a for a in rest if a != "--yes"]
+        if not rest:
+            raise SystemExit(f'Usage: ai {command} [models...] "your text"')
+        if command == "do":
+            return cmd_do(cfg, rest[:-1], rest[-1], auto)
+        return cmd_ask(cfg, rest[:-1], rest[-1])
+    simple = {"usage": cmd_usage, "dash": cmd_dash, "models": lambda: cmd_models(cfg),
+              "check": lambda: cmd_check(cfg), "setup": lambda: cmd_setup(cfg),
+              "sync": lambda: (git_pull(), git_push_now(), print("Synced."))[-1] or 0}
+    if command in simple:
+        return simple[command]()
+    if command == "claude":
+        return cmd_passthrough(cfg, "claude", rest)
+    if command == "ag":
+        return cmd_passthrough(cfg, "antigravity", rest)
+    if is_target(cfg, command):
+        return cmd_chat(cfg, command, " ".join(rest) or None)
+    if " " in command:                               # ai "some task in plain English"
+        return cmd_chat(cfg, default, command)
+    raise SystemExit(f"Unknown command or model: '{command}'. Try `ai help`.")
+
+
+def main() -> None:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    load_env()
+    args = sys.argv[1:]
+    if args[:1] == ["_push"]:                        # internal: the background push process
+        git_push_now()
+        return
+    STATE.mkdir(exist_ok=True)
+    cfg = load_config()
+    puller = threading.Thread(target=git_pull, daemon=True)
+    puller.start()
+    if args[:1] and args[0] in ("usage", "dash"):    # these need other devices' data first
+        puller.join(timeout=20)
+    ensure_opencode_config(cfg)
+    code = 1
+    try:
+        code = dispatch(cfg, args)
+    finally:
+        if _logged_something:
+            puller.join(timeout=20)
+            git_push_background()
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()
