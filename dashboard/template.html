@@ -117,6 +117,45 @@
     nav.tabs { overflow:auto; }
     .item .meta { display:none; }
   }
+  .toolblock { background:var(--card); border:1px solid var(--line); border-radius:10px; margin-bottom:10px; overflow:hidden; }
+  .toolhead { display:flex; gap:9px; align-items:center; padding:10px 13px; cursor:pointer; flex-wrap:wrap; }
+  .toolhead:hover { background:var(--pill); }
+  .tbar { width:5px; align-self:stretch; min-height:18px; border-radius:3px; }
+  .tname { font-weight:650; }
+  .tnote { color:var(--mute); font-size:12px; }
+  .tstat { margin-left:auto; display:flex; gap:13px; font-size:12px; color:var(--mute); white-space:nowrap; }
+  .tstat b { color:var(--ink); font-weight:600; font-variant-numeric:tabular-nums; }
+  .tfoldsign { color:var(--mute); font-size:12px; width:12px; text-align:center; }
+  .sharebar { height:4px; background:var(--pill); margin:0 13px 10px; border-radius:2px; overflow:hidden; }
+  .sharebar i { display:block; height:100%; }
+  .toolbody { border-top:1px solid var(--line); }
+  .toolnote { padding:14px 13px; color:var(--mute); font-size:12px; }
+  .mrow { display:grid; grid-template-columns:minmax(120px,1.5fr) repeat(6,minmax(0,.75fr)); gap:8px; padding:7px 13px; border-bottom:1px solid var(--line); align-items:center; font-size:12px; }
+  .mrow:last-child { border-bottom:0; }
+  .mrow.head { color:var(--mute); font-size:10px; text-transform:uppercase; letter-spacing:.04em; }
+  .mrow .n { text-align:right; font-variant-numeric:tabular-nums; }
+  .mrow.clickable { cursor:pointer; }
+  .mrow.clickable:hover { background:var(--pill); }
+  .mname { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .greyed { opacity:.55; }
+  .greyed .toolhead:hover { background:transparent; }
+  .tlwrap { display:flex; flex-direction:column; }
+  .tlday { font-size:11px; font-weight:600; color:var(--mute); text-transform:uppercase; letter-spacing:.05em; padding:16px 2px 6px; }
+  .tlday:first-child { padding-top:2px; }
+  .tlrow { display:flex; gap:9px; align-items:baseline; padding:7px 8px; border-bottom:1px solid var(--line); cursor:pointer; }
+  .tlrow:hover { background:var(--pill); }
+  .ttime { color:var(--mute); font-size:12px; min-width:62px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .tlwho { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .tlmeta { color:var(--mute); font-size:12px; white-space:nowrap; }
+  .tlkid { margin-left:28px; border-left:2px solid var(--line); }
+  .tlprefix { color:var(--mute); font-size:11px; }
+  .toolchip { display:inline-block; padding:1px 8px; border-radius:999px; font-size:11px; color:#fff; white-space:nowrap; }
+  @media (max-width:700px) {
+    .tstat { gap:8px; }
+    .tlmeta { display:none; }
+    .mrow { grid-template-columns:minmax(90px,1.4fr) repeat(2,minmax(0,.8fr)); }
+    .mrow .n:nth-child(n+4), .mrow.head span:nth-child(n+4) { display:none; }
+  }
 </style>
 </head>
 <body>
@@ -141,6 +180,7 @@
 
   <nav class="tabs" id="tabs">
     <button data-tab="overview">Overview</button>
+    <button data-tab="timeline">Timeline</button>
     <button data-tab="agents">Agents</button>
     <button data-tab="tasks">Tasks</button>
     <button data-tab="sessions">Sessions</button>
@@ -182,14 +222,31 @@ const dayLabel = ms => new Date(ms).toLocaleDateString([], { month:"short", day:
 
 const STATUS_LABEL = { running:"Running", unfinished:"Unfinished", done:"Done", failed:"Failed" };
 
+const TOOLS = {
+  claude:      { name: "Claude Code",  color: "#c96442", note: "paid - Tier 1" },
+  antigravity: { name: "Antigravity",  color: "#3b6fd6", note: "free quota - Tier 2" },
+  opencode:    { name: "OpenCode",     color: "#2f7d5b", note: "free models - Tier 3" },
+  api:         { name: "Direct API",   color: "#7a5bb5", note: "ai ask / ai check" },
+};
+const TOOL_ORDER = ["claude", "antigravity", "opencode", "api"];
+function toolOf(r) {            // r = a DATA.usage record
+  if (r.mode === "ask" || r.mode === "check") return "api";
+  if (r.mode === "antigravity") return "antigravity";
+  return "opencode";            // do, chat
+}
+
 /* ------------------------------------------------------------------ state */
 const DEFAULT_STATE = { tab:"overview", range:"today", day:"", status:"all", by:"all", mode:"all",
-                        q:"", sort:"time", dir:"desc", open:"", agent:"", session:"", live:false };
+                        q:"", sort:"time", dir:"desc", open:"", agent:"", session:"", live:false,
+                        expanded:[...TOOL_ORDER], tool:"all", who:"all" };
 let state = { ...DEFAULT_STATE };
 try {
   const h = decodeURIComponent(location.hash.slice(1));
   if (h) Object.assign(state, JSON.parse(h));
 } catch (e) { state = { ...DEFAULT_STATE }; }
+if (!Array.isArray(state.expanded)) state.expanded = [...TOOL_ORDER];
+if (!state.tool) state.tool = "all";
+if (!state.who) state.who = "all";
 function saveState() {
   try { history.replaceState(null, "", "#" + encodeURIComponent(JSON.stringify(state))); } catch (e) {}
 }
@@ -273,6 +330,7 @@ function render() {
   if (dp) dp.value = state.range === "day" && state.day ? state.day : "";
   const view = document.getElementById("view");
   if (state.tab === "overview") view.innerHTML = renderOverview();
+  else if (state.tab === "timeline") view.innerHTML = renderTimeline();
   else if (state.tab === "agents") view.innerHTML = renderAgents();
   else if (state.tab === "tasks") view.innerHTML = renderTasks();
   else view.innerHTML = renderSessions();
@@ -352,13 +410,21 @@ function dailyChart() {
 }
 
 function renderOverview() {
-  const { sessions, claudeTok, freeTok, tasks, counts } = overviewStats();
-  const total = claudeTok + freeTok;
-  const share = total ? Math.round(100 * freeTok / total) : 0;
+  const { sessions, tasks, counts } = overviewStats();
+  const toolCards = TOOL_ORDER.map(key => {
+    const a = toolAgg(key);
+    const tok = a.in + a.out;
+    const top = toolModelRows(key)[0];
+    const sub = key === "antigravity"
+      ? "No usage tracked yet"
+      : `${fmt(a.requests)} requests${top ? " · " + esc(shortModel(top.model)) : ""}`;
+    return `<div class="card${key === "antigravity" ? " greyed" : ""}" style="border-left:4px solid ${TOOLS[key].color}">
+      <div class="l">${esc(TOOLS[key].name)}</div>
+      <div class="v" style="color:${TOOLS[key].color}">${fmt(tok)}</div>
+      <div class="l">${sub}</div></div>`;
+  });
   const kpis = [
-    `<div class="card claude"><div class="l">Claude tokens</div><div class="v">${fmt(claudeTok)}</div><div class="l">${sessions.length} session${sessions.length === 1 ? "" : "s"}</div></div>`,
-    `<div class="card free"><div class="l">Free-model tokens</div><div class="v">${fmt(freeTok)}</div><div class="l">${fmt(sum(usageInRange(), r => num(r.requests)))} requests</div></div>`,
-    `<div class="card"><div class="l">Tokens on free models</div><div class="v">${share}%</div><div class="l">of ${fmt(total)} tokens</div></div>`,
+    ...toolCards,
     ...["running", "unfinished", "done", "failed"].map(st =>
       `<div class="card click" data-act="status" data-status="${st}">
         <div class="l"><span class="status-dot bg-${st}"></span>${STATUS_LABEL[st]}</div>
@@ -504,30 +570,207 @@ function renderAgentDetail(a) {
     <div class="panel">${list}</div>`;
 }
 
+function toolAgg(key) {
+  const tasks = tasksInRange();
+  if (key === "claude") {
+    const sessions = sessionsInRange();
+    const rel = tasks.filter(t => t.by === "claude");
+    const ends = sessions.map(s => { const e = Date.parse(s.end); return isFinite(e) ? e : Date.parse(s.start); });
+    return {
+      key, sessions, recs: [],
+      requests: sum(sessions, s => claudeHours(s).requests),
+      in: sum(sessions, s => claudeHours(s).in),
+      out: sum(sessions, s => claudeHours(s).out),
+      tasks: rel.length, done: rel.filter(t => t.status === "done").length,
+      lastMs: maxOf(ends.filter(isFinite))
+    };
+  }
+  const recs = usageInRange().filter(r => toolOf(r) === key);
+  const rel = tasks.filter(t => t.records[0] && toolOf(t.records[0]) === key);
+  return {
+    key, sessions: [], recs,
+    requests: sum(recs, r => r.requests),
+    in: sum(recs, r => r.in),
+    out: sum(recs, r => r.out),
+    tasks: rel.length, done: rel.filter(t => t.status === "done").length,
+    lastMs: maxOf(recs.map(r => Date.parse(r.t)).filter(isFinite))
+  };
+}
+
+function toolModelRows(key) {
+  const tasks = tasksInRange();
+  if (key === "claude") {
+    const map = new Map();
+    for (const s of sessionsInRange()) {
+      const end = Date.parse(s.end), start = Date.parse(s.start);
+      const ms = isFinite(end) ? end : start;
+      for (const [m, c] of Object.entries(s.models ?? {})) {
+        const row = map.get(m) ?? { model:m, requests:0, tin:null, tout:null, limits:null, lastMs:0 };
+        row.requests += num(c);
+        if (isFinite(ms) && ms > row.lastMs) row.lastMs = ms;
+        map.set(m, row);
+      }
+    }
+    for (const row of map.values()) {
+      const rel = tasks.filter(t => t.by === "claude" && t.model === row.model);
+      row.tasks = rel.length;
+      row.done = rel.filter(t => t.status === "done").length;
+    }
+    return [...map.values()].sort((a, b) => b.requests - a.requests);
+  }
+  const map = new Map();
+  for (const r of usageInRange()) {
+    if (toolOf(r) !== key) continue;
+    const m = r.model || "-";
+    const row = map.get(m) ?? { model:m, requests:0, tin:0, tout:0, limits:0, lastMs:0 };
+    row.requests += num(r.requests);
+    row.tin += num(r.in);
+    row.tout += num(r.out);
+    if (r.status === "limit") row.limits += 1;
+    const ms = Date.parse(r.t);
+    if (isFinite(ms) && ms > row.lastMs) row.lastMs = ms;
+    map.set(m, row);
+  }
+  for (const row of map.values()) {
+    const rel = tasks.filter(t => t.records.some(r => r.model === row.model));
+    row.tasks = rel.length;
+    row.done = rel.filter(t => t.status === "done").length;
+  }
+  return [...map.values()].sort((a, b) => (b.tin + b.tout) - (a.tin + a.tout));
+}
+
+function toolBlock(key, agg, totalTok) {
+  const tool = TOOLS[key];
+  const open = state.expanded.includes(key);
+  const rows = toolModelRows(key);
+  const tok = agg.in + agg.out;
+  const share = totalTok ? Math.max(0, Math.min(100, Math.round(100 * tok / totalTok))) : 0;
+  const empty = key === "antigravity";
+  const clickable = key !== "claude" && key !== "antigravity";
+  const head = `<div class="mrow head"><span>Model</span><span class="n">Requests</span><span class="n">Tokens</span><span class="n">Tasks</span><span class="n">Success</span><span class="n">Limits</span><span class="n">Last used</span></div>`;
+  const body = empty || !rows.length
+    ? `<div class="toolnote">${empty ? "No usage tracked yet" : "No models in this range"}</div>`
+    : head + rows.map(row => {
+        const rowTok = row.tin == null ? "–" : fmt(row.tin + row.tout);
+        const limits = row.limits == null ? "–" : (row.limits || "–");
+        return `<div class="mrow${clickable ? " clickable" : ""}"${clickable ? ` data-act="agent" data-agent="${esc(row.model)}"` : ""}>
+          <span class="mname">${esc(shortModel(row.model))}</span>
+          <span class="n">${fmt(row.requests)}</span>
+          <span class="n">${rowTok}</span>
+          <span class="n">${row.tasks ?? 0}</span>
+          <span class="n">${pct(row.done, row.tasks)}</span>
+          <span class="n">${limits}</span>
+          <span class="n">${row.lastMs ? esc(when(row.lastMs)) : "–"}</span>
+        </div>`;
+      }).join("");
+  return `<div class="toolblock${empty ? " greyed" : ""}">
+    <div class="toolhead" data-act="tool" data-tool="${key}">
+      <span class="tbar" style="background:${tool.color}"></span>
+      <span class="tname" style="color:${tool.color}">${esc(tool.name)}</span>
+      <span class="tnote">${esc(tool.note)}</span>
+      <span class="tstat">
+        <span><b>${fmt(agg.requests)}</b> req</span>
+        <span><b>${fmt(agg.in)}</b> in</span>
+        <span><b>${fmt(agg.out)}</b> out</span>
+        <span><b>${agg.tasks}</b> ${key === "claude" ? "delegated" : "tasks"}</span>
+        <span><b>${pct(agg.done, agg.tasks)}</b> success</span>
+      </span>
+      <span class="tfoldsign">${open ? "▾" : "▸"}</span>
+    </div>
+    <div class="sharebar"><i style="width:${share}%;background:${tool.color}"></i></div>
+    ${open ? `<div class="toolbody">${body}</div>` : ""}
+  </div>`;
+}
+
 function renderAgents() {
-  const agents = collectAgents();
   if (state.agent) {
-    const a = agents.find(x => x.name === state.agent);
+    const a = collectAgents().find(x => x.name === state.agent);
     if (a) return renderAgentDetail(a);
   }
-  if (!agents.length) return `<div class="panel"><div class="empty">No agents active in this range.</div></div>`;
-  const rows = agents.map(a => `
-    <tr class="agentrow" data-act="agent" data-agent="${esc(a.name)}">
-      <td class="name"><span class="dot" style="background:var(--${a.kind})"></span>${esc(a.kind === "free" && a.name === "-" ? "empty chat" : a.name)}</td>
-      <td class="n">${fmt(a.requests)}</td>
-      <td class="n">${fmt(a.in)}</td>
-      <td class="n">${fmt(a.out)}</td>
-      <td class="n">${a.tasks}</td>
-      <td class="n">${pct(a.done, a.tasks)}</td>
-      <td class="n">${a.limits || "–"}</td>
-      <td class="n">${esc(dur(a.avgSecs))}</td>
-      <td class="n">${a.lastMs ? esc(when(a.lastMs)) : "–"}</td>
-    </tr>`).join("");
-  return `<div class="panel"><div style="overflow-x:auto"><table>
-    <thead><tr><th>Agent / model</th><th class="n">Requests</th><th class="n">Tokens in</th><th class="n">Tokens out</th>
-      <th class="n">Tasks</th><th class="n">Success</th><th class="n">Limit hits</th><th class="n">Avg / task</th><th class="n">Last used</th></tr></thead>
-    <tbody>${rows}</tbody></table></div>
-    <div class="note" style="margin-top:10px">Click an agent for its daily activity and every task it worked on. Claude tokens exclude cache reads (see Sessions).</div></div>`;
+  const aggs = {};
+  let totalTok = 0;
+  for (const key of TOOL_ORDER) { aggs[key] = toolAgg(key); totalTok += aggs[key].in + aggs[key].out; }
+  const intro = `<div class="note" style="margin-bottom:10px">Tool → model → task. Click a tool to fold it, a model to see its tasks.</div>`;
+  return intro + TOOL_ORDER.map(key => toolBlock(key, aggs[key], totalTok)).join("");
+}
+function toolChip(key) {
+  const t = TOOLS[key] ?? TOOLS.opencode;
+  return `<span class="toolchip" style="background:${t.color}">${esc(t.name)}</span>`;
+}
+
+function tlTaskRow(t, delegated, session) {
+  const tool = t.records[0] ? toolOf(t.records[0]) : "opencode";
+  const who = t.by === "claude" ? "Claude" : "You";
+  const what = t.instruction ? esc(snippet(t.instruction, 90)) : esc(t.mode + " task");
+  return `<div class="tlrow${delegated ? " tlkid" : ""}" data-act="task" data-task="${esc(t.id)}">
+    <span class="ttime">${esc(timeOnly(t.ms))}</span>
+    ${toolChip(tool)}
+    <span class="tlwho">${delegated ? `<span class="tlprefix">↳ from Claude session${session && session.project ? " · " + esc(session.project) : ""}</span> ` : ""}<b>${who}</b> → ${what}</span>
+    <span class="tlmeta">${esc(shortModel(t.model))} · ${fmt(t.in + t.out)} tok · ${esc(dur(t.secs))}</span>
+    <span class="badge ${t.status}">${esc(STATUS_LABEL[t.status])}</span>
+  </div>`;
+}
+
+function tlSessionRow(s) {
+  const ms = Date.parse(s.start);
+  const c = claudeHours(s);
+  const secs = (Date.parse(s.end) - ms) / 1000;
+  const models = Object.keys(s.models ?? {}).map(shortModel).join(", ");
+  return `<div class="tlrow" data-act="session" data-session="${esc(s.session)}">
+    <span class="ttime">${esc(isFinite(ms) ? timeOnly(ms) : "–")}</span>
+    ${toolChip("claude")}
+    <span class="tlwho"><b>You</b> ↔ Claude Code · ${esc(s.project || "session")}</span>
+    <span class="tlmeta">${esc(models || "claude")} · ${fmt(c.in + c.out)} tok · ${esc(dur(secs))}</span>
+    <span class="badge">session</span>
+  </div>`;
+}
+
+function tlChip(act, val, label, cur) {
+  return `<span class="chip ${cur === val ? "active" : ""}" data-act="${act}" data-value="${val}">${esc(label)}</span>`;
+}
+
+function renderTimeline() {
+  const sessions = sessionsInRange();
+  const byId = new Map(sessions.map(s => [s.session, s]));
+  const tasks = tasksInRange();
+  const tops = [];
+  for (const t of tasks) {
+    const tool = t.records[0] ? toolOf(t.records[0]) : "opencode";
+    tops.push({ ms:t.ms, kind:"task", t, tool, who:t.by === "claude" ? "claude" : "you" });
+  }
+  for (const s of sessions) tops.push({ ms:Date.parse(s.start), kind:"session", s, tool:"claude", who:"you" });
+  const pass = e => (state.tool === "all" || e.tool === state.tool) && (state.who === "all" || e.who === state.who);
+  tops.sort((a, b) => b.ms - a.ms);
+  const out = [];
+  let lastDay = "";
+  for (const e of tops) {
+    if (!isFinite(e.ms) || !pass(e)) continue;
+    const dk = dayKey(e.ms);
+    if (dk !== lastDay) {
+      lastDay = dk;
+      out.push(`<div class="tlday">${esc(new Date(e.ms).toLocaleDateString([], { weekday:"long", month:"short", day:"numeric" }))}</div>`);
+    }
+    if (e.kind === "session") out.push(tlSessionRow(e.s));
+    else out.push(tlTaskRow(e.t, !!(e.t.parent && byId.has(e.t.parent)), byId.get(e.t.parent)));
+  }
+  const controls = `<div class="controls">
+      <span class="k">tool</span>
+      <div class="chips">
+        ${tlChip("ftool", "all", "All", state.tool)}
+        ${tlChip("ftool", "claude", "Claude Code", state.tool)}
+        ${tlChip("ftool", "opencode", "OpenCode", state.tool)}
+        ${tlChip("ftool", "api", "Direct API", state.tool)}
+      </div>
+      <span class="k">who</span>
+      <div class="chips">
+        ${tlChip("fwho", "all", "All", state.who)}
+        ${tlChip("fwho", "you", "You", state.who)}
+        ${tlChip("fwho", "claude", "Claude", state.who)}
+      </div>
+    </div>`;
+  const body = out.length ? `<div class="tlwrap">${out.join("")}</div>`
+    : `<div class="panel"><div class="empty">Nothing happened in this range.</div></div>`;
+  return controls + body;
 }
 const ATTEMPT_CLASS = { ok:"done", empty:"done", error:"failed", limit:"unfinished", started:"running" };
 
@@ -770,6 +1013,15 @@ ACTIONS.day = el => { state.range = "day"; state.day = el.dataset.day; render();
 ACTIONS.task = el => { state.open = el.dataset.task; render(); };
 ACTIONS.session = el => { state.session = el.dataset.session; state.tab = "sessions"; state.open = ""; render(); };
 ACTIONS.agent = el => { state.agent = el.dataset.agent || ""; render(); };
+ACTIONS.tool = el => {
+  const k = el.dataset.tool;
+  state.expanded = state.expanded.includes(k)
+    ? state.expanded.filter(x => x !== k)
+    : [...state.expanded, k];
+  render();
+};
+ACTIONS.ftool = el => { state.tool = el.dataset.value; render(); };
+ACTIONS.fwho = el => { state.who = el.dataset.value; render(); };
 ACTIONS.fstatus = el => { state.status = el.dataset.value; state.open = ""; render(); };
 ACTIONS.fby = el => { state.by = el.dataset.value; state.open = ""; render(); };
 ACTIONS.fmode = el => { state.mode = el.dataset.value; state.open = ""; render(); };
