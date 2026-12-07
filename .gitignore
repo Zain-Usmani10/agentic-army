@@ -1,0 +1,23 @@
+# .gitignore - things that must NEVER be pushed to GitHub (this repo is public)
+
+# API keys and secrets: each device keeps its own copy
+.env
+.env.*
+!.env.example
+
+# Per-device state that should not sync (cooldown timers, caches)
+.state/
+
+# Python build/cache junk
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+
+# Editor / OS clutter
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

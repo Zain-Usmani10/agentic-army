@@ -1,0 +1,99 @@
+# models.yaml - the "army list". Edit this file to change models or their order.
+# Nothing here is secret: API keys live in .env and are referenced by name.
+
+# ---------------------------------------------------------------------------
+# 1. TOOLS - the programs `ai` can launch (tiers 1 and 2 are whole apps).
+# ---------------------------------------------------------------------------
+tools:
+  claude: claude            # Tier 1 - Claude Code (paid, the brain)
+  antigravity: antigravity  # Tier 2 - Google Antigravity (free weekly quota, browser agent)
+  opencode: opencode        # Tier 3 - OpenCode (runs every free model below)
+
+# ---------------------------------------------------------------------------
+# 2. PROVIDERS - where free models are hosted.
+#    key_env:  name of the variable in .env that holds the API key
+#    base_url: OpenAI-compatible address, used by `ai ask` for quick direct chats
+#    opencode: how OpenCode knows this provider
+#       builtin -> OpenCode already supports it, just needs the key
+#       custom  -> `ai` writes it into OpenCode's config for you
+# ---------------------------------------------------------------------------
+providers:
+  google:
+    key_env: GOOGLE_GENERATIVE_AI_API_KEY
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai/
+    opencode: builtin
+  nvidia:
+    key_env: NVIDIA_API_KEY
+    base_url: https://integrate.api.nvidia.com/v1
+    opencode: custom
+  groq:
+    key_env: GROQ_API_KEY
+    base_url: https://api.groq.com/openai/v1
+    opencode: builtin
+  opencode:                 # OpenCode Zen free models: work only inside OpenCode
+    key_env: null
+    base_url: null
+    opencode: builtin
+
+# ---------------------------------------------------------------------------
+# 3. MODELS - short nicknames you type, e.g. `ai oc kimi`.
+#    provider: one of the providers above
+#    id:       the provider's exact model name
+#    tier:     3a = strong free API models, 3b = OpenCode free models
+#    good_for: just labels, shown in `ai models` so you remember what each is for
+# ---------------------------------------------------------------------------
+models:
+  hydrogen:
+    provider: google
+    id: gemini-4-hydrogen
+    tier: 3a
+    good_for: [code, reasoning, long-context, vision]
+  kimi:
+    provider: nvidia
+    id: moonshotai/kimi-k3.1-pro
+    tier: 3a
+    good_for: [code, reasoning, long-context, vision]
+  flash:
+    provider: google
+    id: gemini-3.8-flash
+    tier: 3a
+    good_for: [code, reasoning, vision]
+  flash36:
+    provider: google
+    id: gemini-3.6-flash
+    tier: 3a
+    good_for: [browser, vision]
+  glm:
+    provider: nvidia
+    id: z-ai/glm-5.3-flash
+    tier: 3a
+    good_for: [code]
+  lite:
+    provider: google
+    id: gemini-3.5-flash-lite
+    tier: 3a
+    good_for: [bulk]
+  gptoss:
+    provider: groq
+    id: openai/gpt-oss-120b
+    tier: 3a
+    good_for: [bulk, fast]
+  qwen:
+    provider: groq
+    id: qwen/qwen3.8-27b
+    tier: 3a
+    good_for: [bulk, fast, vision]
+
+# ---------------------------------------------------------------------------
+# 4. CHAINS - ordered fallback lists for `ai auto <chain> "task"`.
+#    `ai` tries the first entry; if it is rate-limited or out of quota it
+#    moves to the next one. The special entry `free` means "every OpenCode
+#    Zen free model available today" (looked up live, because they change often).
+# ---------------------------------------------------------------------------
+chains:
+  basic: [free, lite, gptoss, flash]        # grunt work: free first, save the good ones
+  code:  [kimi, hydrogen, flash, glm, free] # coding overflow when Claude is rate-limited
+  bulk:  [lite, gptoss, qwen, free]         # summarize / extract / reformat lots of text
+
+# Which chain plain `ai run "task"` uses when you don't name a model.
+default_chain: basic
